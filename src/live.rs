@@ -39,7 +39,7 @@ pub fn run(options: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             let mut last_device = String::new();
             let mut hud = Hud::new();
             let mut hud_keys = None;
-            let cooldown_brightness = f32::from(options.cooldown_brightness.unwrap_or(10)) / 100.0;
+            let cooldown_brightness = f32::from(options.cooldown_brightness.unwrap_or(35)) / 100.0;
             let mut last_game = None;
             let mut last_audio = String::new();
             let mut levels = [0.0; 4];
@@ -127,23 +127,39 @@ fn drive_keyboard(stop: &AtomicBool, status: &Mutex<String>, frame: &Mutex<Frame
 
     let mut next_scan = Instant::now();
     let mut handle = None;
+    let mut connection = Connection::Absent;
+    let mut wireless = keyboard::WirelessSender::new();
+    let mut next_wired_check = Instant::now() + Duration::from_secs(3);
     let mut last_frame = None;
     let mut sent_at = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
+        // The keyboard firmware uses one link at a time. Prefer wired when the
+        // cable appears, and fall back to the receiver after it is unplugged.
+        if connection == Connection::Receiver
+            && handle.is_some()
+            && Instant::now() >= next_wired_check
+        {
+            next_wired_check = Instant::now() + Duration::from_secs(3);
+            if api.refresh_devices().is_ok() && keyboard::wired_present(&api) {
+                handle = None;
+                last_frame = None;
+                next_scan = Instant::now();
+            }
+        }
+
         if handle.is_none() && Instant::now() >= next_scan {
             match api.refresh_devices() {
                 Ok(()) => {
-                    let (connection, found) = keyboard::find(&api);
+                    let (found_connection, found) = keyboard::find(&api);
+                    connection = found_connection;
                     *status.lock().unwrap() = match (connection, preview) {
                         (_, true) => format!("{connection} · preview"),
-                        (Connection::Receiver, false) => {
-                            format!("{connection} · connect USB for per-key RGB")
-                        }
                         _ => connection.to_string(),
                     };
                     if !preview {
                         handle = found;
+                        wireless.reset();
                     }
                 }
                 Err(error) => {
@@ -155,14 +171,26 @@ fn drive_keyboard(stop: &AtomicBool, status: &Mutex<String>, frame: &Mutex<Frame
 
         if let Some(device) = &handle {
             let frame = *frame.lock().unwrap();
-            if last_frame != Some(frame) || sent_at.elapsed() >= Duration::from_millis(550) {
-                match keyboard::display(device, &frame) {
+            let interval = if connection == Connection::Receiver {
+                Duration::from_millis(40)
+            } else {
+                Duration::ZERO
+            };
+            if (last_frame != Some(frame) || sent_at.elapsed() >= Duration::from_millis(550))
+                && sent_at.elapsed() >= interval
+            {
+                let result = match connection {
+                    Connection::Wired => keyboard::display(device, &frame),
+                    Connection::Receiver => wireless.send(device, &frame),
+                    _ => Ok(()),
+                };
+                match result {
                     Ok(()) => {
                         last_frame = Some(frame);
                         sent_at = Instant::now();
                     }
                     Err(error) => {
-                        *status.lock().unwrap() = format!("Lost wired RGB connection ({error})");
+                        *status.lock().unwrap() = format!("Lost RGB connection ({error})");
                         handle = None;
                         last_frame = None;
                         next_scan = Instant::now() + Duration::from_millis(350);

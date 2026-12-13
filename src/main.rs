@@ -28,7 +28,7 @@ detect    Check for the keyboard over wired USB or 2.4 GHz (default).
 run       Run live desktop audio and game lighting on Windows. Ctrl+C stops it.
 --preview View the live frames in the terminal without sending RGB to the keyboard.
 --agent   Override the detected VALORANT agent while the game is running.
---cooldown-brightness N   Percentage brightness of League keys on cooldown (default 10).
+--cooldown-brightness N   Percentage brightness of League keys on cooldown (default 35).
 demo      Preview the combined lighting with simulated audio. Use an agent name
           such as Jett for VALORANT, or omit it for the League example.";
 

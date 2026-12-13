@@ -21,16 +21,69 @@ const HUD_GRACE: Duration = Duration::from_secs(2);
 const READY_CONFIRMATION: Duration = Duration::from_millis(420);
 const NO_TIMER_CONFIRMATION: Duration = Duration::from_millis(1600);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Ability,
+    Spell,
+    Trinket,
+}
+
+// The HUD order: Q W E R, then the two summoner spells, then the trinket.
+const CONTROLS: [Control; LEAGUE_CONTROL_COUNT] = [
+    Control::Ability,
+    Control::Ability,
+    Control::Ability,
+    Control::Ability,
+    Control::Spell,
+    Control::Spell,
+    Control::Trinket,
+];
+
 #[derive(Clone, Copy)]
 struct IconSample {
     blue_percent: i32,
     white_percent: i32,
+    digit_percent: i32,
+    mean_luminance: i32,
     corner_colors: [[u8; 3]; 4],
 }
 
 impl IconSample {
-    fn shows_countdown(self) -> bool {
-        self.blue_percent >= 42 && self.white_percent >= 3
+    fn shows_countdown(self, control: Control, ready: Option<Self>) -> bool {
+        match control {
+            Control::Ability => self.blue_percent >= 42 && self.white_percent >= 3,
+            Control::Spell | Control::Trinket => {
+                // Spells and trinkets show no blue cover. Their icon darkens and
+                // a countdown appears, so compare them with their ready look.
+                let digits = self.digit_percent >= 2;
+                let covered = self.blue_percent >= 25
+                    || ready.map_or(self.mean_luminance <= 70, |ready| {
+                        self.mean_luminance + 8 < ready.mean_luminance
+                    });
+                digits && covered
+            }
+        }
+    }
+
+    fn clear_of_cover(self, control: Control, ready: Option<Self>) -> bool {
+        match control {
+            Control::Ability => self.blue_percent < 18 && self.white_percent < 3,
+            Control::Spell | Control::Trinket => {
+                ready.is_none_or(|ready| self.mean_luminance + 4 >= ready.mean_luminance)
+            }
+        }
+    }
+
+    fn looks_ready(self, control: Control, ready: Option<Self>) -> bool {
+        match control {
+            Control::Ability => {
+                self.blue_percent < 30 || (self.blue_percent < 42 && self.white_percent <= 1)
+            }
+            Control::Spell | Control::Trinket => {
+                // Never replace a brighter ready look with a dark covered frame.
+                ready.is_none_or(|ready| self.mean_luminance + 6 >= ready.mean_luminance)
+            }
+        }
     }
 
     fn matches(self, other: Self) -> bool {
@@ -45,8 +98,9 @@ impl IconSample {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Ability {
+    control: Control,
     active: bool,
     saw_countdown: bool,
     ready_icon: Option<IconSample>,
@@ -54,8 +108,18 @@ struct Ability {
 }
 
 impl Ability {
+    fn new(control: Control) -> Self {
+        Self {
+            control,
+            active: false,
+            saw_countdown: false,
+            ready_icon: None,
+            ready_since: None,
+        }
+    }
+
     fn observe(&mut self, icon: IconSample, now: Instant) {
-        if icon.shows_countdown() {
+        if icon.shows_countdown(self.control, self.ready_icon) {
             self.active |= self.saw_countdown;
             self.saw_countdown = true;
             self.ready_since = None;
@@ -64,16 +128,16 @@ impl Ability {
         self.saw_countdown = false;
 
         if !self.active {
-            if icon.blue_percent < 30 || (icon.blue_percent < 42 && icon.white_percent <= 1) {
+            if icon.looks_ready(self.control, self.ready_icon) {
                 self.ready_icon = Some(icon);
             }
             return;
         }
 
-        // Confirm that the ready art returned, or that the blue cover cleared.
+        // Confirm that the ready art returned, or that the cover cleared.
         // A momentary loss of the countdown digits never counts as a ready frame.
         let matches_ready = self.ready_icon.is_some_and(|ready| ready.matches(icon));
-        let clear_cover = icon.blue_percent < 18 && icon.white_percent < 3;
+        let clear_cover = icon.clear_of_cover(self.control, self.ready_icon);
         let confirmation = if matches_ready || clear_cover {
             READY_CONFIRMATION
         } else if icon.white_percent < 1 && (self.ready_icon.is_none() || icon.blue_percent < 30) {
@@ -119,7 +183,7 @@ impl Hud {
         Self {
             last_scan: now,
             last_readable: now,
-            abilities: [Ability::default(); LEAGUE_CONTROL_COUNT],
+            abilities: CONTROLS.map(Ability::new),
             layout: None,
             dpi_set: false,
         }
@@ -174,7 +238,7 @@ impl Hud {
     }
 
     pub fn reset(&mut self) {
-        self.abilities = [Ability::default(); LEAGUE_CONTROL_COUNT];
+        self.abilities = CONTROLS.map(Ability::new);
         self.layout = None;
     }
 }
@@ -389,26 +453,26 @@ impl Layout {
                     half_width: pitch * 28 / 100,
                     half_height: pitch * 23 / 100,
                 },
-                // The smaller HUD tiles sit to the right of the ability strip.
-                // Positions and sizes follow the detected tile pitch, so a resize
-                // or HUD scale change is handled by locating the strip again.
+                // Summoner spells and the trinket follow the ability strip.
+                // Their offsets and sizes scale with the detected tile pitch,
+                // so a resize or HUD scale change keeps them aligned.
                 4 => Region {
-                    x: image.center_x + pitch,
-                    y: self.bottom - pitch * 52 / 100,
-                    half_width: pitch * 30 / 100,
-                    half_height: pitch * 15 / 100,
+                    x: self.right + pitch * 98 / 100,
+                    y: self.bottom - pitch * 59 / 100,
+                    half_width: pitch * 33 / 100,
+                    half_height: pitch * 30 / 100,
                 },
                 5 => Region {
-                    x: image.center_x + pitch * 175 / 100,
-                    y: self.bottom - pitch * 52 / 100,
-                    half_width: pitch * 30 / 100,
-                    half_height: pitch * 15 / 100,
+                    x: self.right + pitch * 172 / 100,
+                    y: self.bottom - pitch * 59 / 100,
+                    half_width: pitch * 33 / 100,
+                    half_height: pitch * 30 / 100,
                 },
                 _ => Region {
-                    x: image.center_x + pitch * 502 / 100,
-                    y: self.bottom - pitch * 55 / 100,
-                    half_width: pitch * 27 / 100,
-                    half_height: pitch * 14 / 100,
+                    x: self.right + pitch * 488 / 100,
+                    y: self.bottom - pitch * 64 / 100,
+                    half_width: pitch * 25 / 100,
+                    half_height: pitch * 22 / 100,
                 },
             };
             region.sample(image, (pitch / 22).max(1))
@@ -440,19 +504,29 @@ impl Region {
         }
         let mut blue = 0;
         let mut white = 0;
+        let mut digits = 0;
+        let mut sum_luminance = 0_u64;
+        let digit_half_width = half_width * 4 / 5;
+        let digit_half_height = half_height * 4 / 5;
         for py in y - half_height..=y + half_height {
             for px in x - half_width..=x + half_width {
-                let [r, g, b] = image.rgb(px, py).map(i32::from);
+                let rgb = image.rgb(px, py);
+                let [r, g, b] = rgb.map(i32::from);
+                sum_luminance += u64::from(luminance(rgb));
                 if r < 65 && (53..=175).contains(&b) && b - r >= 42 && g - r >= 10 {
                     blue += 1;
                 }
-                if r.min(g).min(b) >= 205 && r.max(g).max(b) - r.min(g).min(b) <= 30 {
+                if is_white([r, g, b]) {
                     white += 1;
+                    if (px - x).abs() <= digit_half_width && (py - y).abs() <= digit_half_height {
+                        digits += 1;
+                    }
                 }
             }
         }
 
         let area = (2 * half_width + 1) * (2 * half_height + 1);
+        let digit_area = (2 * digit_half_width + 1) * (2 * digit_half_height + 1);
         let corner_colors = [
             (-half_width, -half_height),
             (half_width, -half_height),
@@ -473,9 +547,15 @@ impl Region {
         Some(IconSample {
             blue_percent: blue * 100 / area,
             white_percent: white * 100 / area,
+            digit_percent: digits * 100 / digit_area,
+            mean_luminance: (sum_luminance / area as u64) as i32,
             corner_colors,
         })
     }
+}
+
+fn is_white([r, g, b]: [i32; 3]) -> bool {
+    r.min(g).min(b) >= 205 && r.max(g).max(b) - r.min(g).min(b) <= 30
 }
 
 fn hud_background([r, g, b]: [u8; 3]) -> bool {
@@ -491,7 +571,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_blue_ability_tile_with_countdown_text_is_dimmed() {
+    fn every_hud_control_that_shows_a_countdown_is_detected() {
         let mut image = HudImage {
             pixels: vec![[24, 28, 11, 0]; 614 * 184],
             width: 614,
@@ -515,13 +595,28 @@ mod tests {
         fill(241, 90, 3, 15, [250, 250, 250, 0]);
         fill(249, 90, 3, 15, [250, 250, 250, 0]);
 
+        // The two summoner spells and the trinket have a dark cover and digits.
+        for left in [340, 386] {
+            fill(left, 70, 49, 49, [46, 22, 18, 0]);
+        }
+        for left in [362, 368, 405, 411] {
+            fill(left, 80, 4, 13, [250, 250, 250, 0]);
+        }
+        fill(570, 64, 38, 38, [46, 22, 18, 0]);
+        for left in [584, 591] {
+            fill(left, 76, 4, 15, [250, 250, 250, 0]);
+        }
+
         let layout = Layout::find(&image).expect("centered four-tile HUD");
-        assert_eq!(
-            layout
-                .samples(&image)
-                .map(|sample| sample.is_some_and(IconSample::shows_countdown)),
-            [false, false, true, false, false, false, false]
-        );
+        let samples = layout.samples(&image);
+        let shown: Vec<bool> = samples
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                sample.is_some_and(|sample| sample.shows_countdown(CONTROLS[index], None))
+            })
+            .collect();
+        assert_eq!(shown, [false, false, true, false, true, true, true]);
     }
 
     #[test]
@@ -529,11 +624,15 @@ mod tests {
         let ready = IconSample {
             blue_percent: 2,
             white_percent: 4,
+            digit_percent: 0,
+            mean_luminance: 160,
             corner_colors: [[200, 170, 120]; 4],
         };
         let countdown = IconSample {
             blue_percent: 85,
             white_percent: 7,
+            digit_percent: 6,
+            mean_luminance: 60,
             corner_colors: [[12, 62, 115]; 4],
         };
         let covered_without_digits = IconSample {
@@ -541,7 +640,7 @@ mod tests {
             ..countdown
         };
         let started = Instant::now();
-        let mut ability = Ability::default();
+        let mut ability = Ability::new(Control::Ability);
         ability.observe(ready, started);
         ability.observe(countdown, started + SCAN_INTERVAL);
         ability.observe(countdown, started + SCAN_INTERVAL * 2);
@@ -569,5 +668,57 @@ mod tests {
         assert!(ability.active);
         ability.observe(ready, ready_at + READY_CONFIRMATION);
         assert!(!ability.active);
+    }
+
+    #[test]
+    fn spells_and_trinkets_compare_their_cover_with_the_ready_look() {
+        let ready = IconSample {
+            blue_percent: 0,
+            white_percent: 2,
+            // Teleport's ready art has large bright marks in the center.
+            digit_percent: 16,
+            mean_luminance: 124,
+            corner_colors: [[180, 140, 70]; 4],
+        };
+        let covered = IconSample {
+            blue_percent: 0,
+            white_percent: 5,
+            digit_percent: 6,
+            mean_luminance: 49,
+            corner_colors: [[14, 22, 44]; 4],
+        };
+        assert!(!ready.shows_countdown(Control::Spell, None));
+        assert!(!ready.shows_countdown(Control::Spell, Some(ready)));
+        assert!(covered.shows_countdown(Control::Spell, Some(ready)));
+        assert!(covered.shows_countdown(Control::Trinket, Some(ready)));
+        assert!(!covered.clear_of_cover(Control::Spell, Some(ready)));
+        assert!(ready.clear_of_cover(Control::Spell, Some(ready)));
+
+        let dark_ready = IconSample {
+            white_percent: 0,
+            digit_percent: 0,
+            mean_luminance: 53,
+            ..ready
+        };
+        assert!(!dark_ready.shows_countdown(Control::Trinket, None));
+        assert!(covered.shows_countdown(Control::Trinket, None));
+
+        // A dark frame without digits must not replace the ready look.
+        let covered_without_digits = IconSample {
+            white_percent: 0,
+            digit_percent: 0,
+            ..covered
+        };
+        let started = Instant::now();
+        let mut spell = Ability::new(Control::Spell);
+        spell.observe(ready, started);
+        spell.observe(covered_without_digits, started + SCAN_INTERVAL);
+        assert_eq!(
+            spell.ready_icon.map(|icon| icon.mean_luminance),
+            Some(ready.mean_luminance)
+        );
+        spell.observe(covered, started + SCAN_INTERVAL * 2);
+        spell.observe(covered, started + SCAN_INTERVAL * 3);
+        assert!(spell.active);
     }
 }

@@ -20,6 +20,20 @@ impl Rgb {
             channel(self.2, other.2),
         )
     }
+
+    // Keep a dimmed key visible instead of turning it off completely.
+    pub fn dim(self, amount: f32) -> Self {
+        if amount <= 0.0 {
+            return Self::BLACK;
+        }
+        let channel = |value: u8| {
+            (f32::from(value) * amount)
+                .round()
+                .max(8.0)
+                .min(f32::from(value)) as u8
+        };
+        Self(channel(self.0), channel(self.1), channel(self.2))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,7 +287,7 @@ pub fn apply_league_cooldowns(
             && (index != 6 || trinket.is_some())
             && let Some(KeyboardKey(_, slot)) = key
         {
-            frame[slot] = Rgb::BLACK.mix(frame[slot], brightness);
+            frame[slot] = frame[slot].dim(brightness);
         }
     }
 }
@@ -306,12 +320,13 @@ mod tests {
             &mut dimmed,
             game.keys,
             [false, false, true, false, true, false, true],
-            0.10,
+            0.35,
         );
         assert_ne!(dimmed[E], frame[E]);
-        assert_eq!(dimmed[E], Rgb::BLACK.mix(frame[E], 0.10));
-        assert_eq!(dimmed[D], Rgb::BLACK.mix(frame[D], 0.10));
-        assert_eq!(dimmed[25], Rgb::BLACK.mix(frame[25], 0.10));
+        assert_ne!(dimmed[E], Rgb::BLACK);
+        assert_eq!(dimmed[E], frame[E].dim(0.35));
+        assert_eq!(dimmed[D], frame[D].dim(0.35));
+        assert_eq!(dimmed[25], frame[25].dim(0.35));
         dimmed[D] = frame[D];
         dimmed[25] = frame[25];
         dimmed[E] = frame[E];
