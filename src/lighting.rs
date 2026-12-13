@@ -35,7 +35,11 @@ impl Palette {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameKeys {
-    League { d: Rgb, f: Rgb },
+    League {
+        bindings: LeagueBindings,
+        spells: [Rgb; 2],
+        trinket: Option<Rgb>,
+    },
     Valorant,
 }
 
@@ -59,6 +63,136 @@ pub const D: usize = 21;
 pub const F: usize = 27;
 pub const C: usize = 22;
 pub const X: usize = 16;
+
+pub const LEAGUE_CONTROL_COUNT: usize = 7;
+pub type LeagueBindings = [Option<KeyboardKey>; LEAGUE_CONTROL_COUNT];
+pub type LeagueCooldowns = [bool; LEAGUE_CONTROL_COUNT];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyboardKey(pub &'static str, pub usize);
+
+impl KeyboardKey {
+    #[cfg(any(windows, test))]
+    pub fn named(input: &str) -> Option<Self> {
+        const KEYS: &[KeyboardKey] = &[
+            KeyboardKey("A", A),
+            KeyboardKey("B", 34),
+            KeyboardKey("C", C),
+            KeyboardKey("D", D),
+            KeyboardKey("E", E),
+            KeyboardKey("F", F),
+            KeyboardKey("G", 33),
+            KeyboardKey("H", 39),
+            KeyboardKey("I", 50),
+            KeyboardKey("J", 45),
+            KeyboardKey("K", 51),
+            KeyboardKey("L", 57),
+            KeyboardKey("M", 46),
+            KeyboardKey("N", 40),
+            KeyboardKey("O", 56),
+            KeyboardKey("P", 62),
+            KeyboardKey("Q", Q),
+            KeyboardKey("R", R),
+            KeyboardKey("S", S),
+            KeyboardKey("T", 32),
+            KeyboardKey("U", 44),
+            KeyboardKey("V", 28),
+            KeyboardKey("W", W),
+            KeyboardKey("X", X),
+            KeyboardKey("Y", 38),
+            KeyboardKey("Z", 10),
+            KeyboardKey("1", 7),
+            KeyboardKey("2", 13),
+            KeyboardKey("3", 19),
+            KeyboardKey("4", 25),
+            KeyboardKey("5", 31),
+            KeyboardKey("6", 37),
+            KeyboardKey("7", 43),
+            KeyboardKey("8", 49),
+            KeyboardKey("9", 55),
+            KeyboardKey("0", 61),
+            KeyboardKey("F1", 12),
+            KeyboardKey("F2", 18),
+            KeyboardKey("F3", 24),
+            KeyboardKey("F4", 30),
+            KeyboardKey("F5", 36),
+            KeyboardKey("F6", 42),
+            KeyboardKey("F7", 48),
+            KeyboardKey("F8", 54),
+            KeyboardKey("F9", 60),
+            KeyboardKey("F10", 66),
+            KeyboardKey("F11", 72),
+            KeyboardKey("F12", 78),
+            KeyboardKey("Space", 35),
+            KeyboardKey("Tab", 2),
+            KeyboardKey("CapsLock", 3),
+            KeyboardKey("Tilde", 1),
+            KeyboardKey("-", 67),
+            KeyboardKey("=", 73),
+            KeyboardKey("[", 68),
+            KeyboardKey("]", 74),
+            KeyboardKey("\\", 80),
+            KeyboardKey(";", 63),
+            KeyboardKey("'", 69),
+            KeyboardKey(",", 52),
+            KeyboardKey(".", 58),
+            KeyboardKey("/", 64),
+            KeyboardKey("Backspace", 79),
+            KeyboardKey("Enter", 81),
+            KeyboardKey("Home", 85),
+            KeyboardKey("Delete", 84),
+            KeyboardKey("PageUp", 86),
+            KeyboardKey("PageDown", 87),
+            KeyboardKey("Up", 88),
+            KeyboardKey("Left", 83),
+            KeyboardKey("Down", 89),
+            KeyboardKey("Right", 95),
+            KeyboardKey("Num0", 101),
+            KeyboardKey("Num1", 94),
+            KeyboardKey("Num2", 100),
+            KeyboardKey("Num3", 106),
+            KeyboardKey("Num4", 93),
+            KeyboardKey("Num5", 99),
+            KeyboardKey("Num6", 105),
+            KeyboardKey("Num7", 92),
+            KeyboardKey("Num8", 98),
+            KeyboardKey("Num9", 104),
+            KeyboardKey("Num+", 110),
+            KeyboardKey("Num-", 109),
+            KeyboardKey("Num*", 103),
+            KeyboardKey("Num/", 97),
+            KeyboardKey("Num.", 107),
+            KeyboardKey("NumEnter", 112),
+        ];
+
+        let key = input.trim().to_ascii_lowercase().replace(' ', "");
+        let key = if let Some(number) = key.strip_prefix("numpad") {
+            format!("num{number}")
+        } else {
+            key
+        };
+        let name = match key.as_str() {
+            "grave" => "tilde",
+            "return" => "enter",
+            "pgup" => "pageup",
+            "pgdn" | "pgdown" => "pagedown",
+            _ => key.as_str(),
+        };
+        KEYS.iter()
+            .copied()
+            .find(|key| key.0.eq_ignore_ascii_case(name))
+    }
+}
+
+pub const DEFAULT_LEAGUE_BINDINGS: LeagueBindings = [
+    Some(KeyboardKey("Q", Q)),
+    Some(KeyboardKey("W", W)),
+    Some(KeyboardKey("E", E)),
+    Some(KeyboardKey("R", R)),
+    Some(KeyboardKey("D", D)),
+    Some(KeyboardKey("F", F)),
+    Some(KeyboardKey("4", 25)),
+];
 
 pub const NUMPAD: [[usize; 4]; 5] = [
     [91, 97, 103, 109],   // Num Lock, /, *, -
@@ -90,12 +224,22 @@ pub fn compose(bands: Bands, game: Option<&GameLighting>) -> Frame {
 
     if let Some(game) = game {
         match game.keys {
-            GameKeys::League { d, f } => {
-                for (slot, amount) in [(Q, 0.0), (W, 0.25), (E, 0.55), (R, 1.0)] {
-                    frame[slot] = palette.0.mix(palette.1, amount);
+            GameKeys::League {
+                bindings,
+                spells,
+                trinket,
+            } => {
+                let ability_colors =
+                    [0.0, 0.25, 0.55, 1.0].map(|amount| Some(palette.0.mix(palette.1, amount)));
+                let colors = ability_colors
+                    .into_iter()
+                    .chain(spells.map(Some))
+                    .chain([trinket]);
+                for (binding, color) in bindings.into_iter().zip(colors) {
+                    if let (Some(KeyboardKey(_, slot)), Some(color)) = (binding, color) {
+                        frame[slot] = color;
+                    }
                 }
-                frame[D] = d;
-                frame[F] = f;
             }
             GameKeys::Valorant => {
                 for slot in [W, A, S, D] {
@@ -111,6 +255,29 @@ pub fn compose(bands: Bands, game: Option<&GameLighting>) -> Frame {
     frame
 }
 
+#[cfg(any(windows, test))]
+pub fn apply_league_cooldowns(
+    frame: &mut Frame,
+    keys: GameKeys,
+    cooldowns: LeagueCooldowns,
+    brightness: f32,
+) {
+    let GameKeys::League {
+        bindings, trinket, ..
+    } = keys
+    else {
+        return;
+    };
+    for (index, (key, on_cooldown)) in bindings.into_iter().zip(cooldowns).enumerate() {
+        if on_cooldown
+            && (index != 6 || trinket.is_some())
+            && let Some(KeyboardKey(_, slot)) = key
+        {
+            frame[slot] = Rgb::BLACK.mix(frame[slot], brightness);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,8 +288,9 @@ mod tests {
             title: "Annie".into(),
             palette: Palette::hex(0xAA22DD, 0xFF8833),
             keys: GameKeys::League {
-                d: Rgb::hex(0xFFFF00),
-                f: Rgb::hex(0xFF0000),
+                bindings: DEFAULT_LEAGUE_BINDINGS,
+                spells: [Rgb::hex(0xFFFF00), Rgb::hex(0xFF0000)],
+                trinket: Some(Rgb::hex(0xFFB000)),
             },
         };
         let frame = compose([1.0, 0.0, 0.0, 0.0], Some(&game));
@@ -133,6 +301,21 @@ mod tests {
         assert_eq!(frame[91], game.palette.1);
         assert_eq!(frame[101], game.palette.0);
         assert_eq!(frame[97], Rgb::BLACK);
+        let mut dimmed = frame;
+        apply_league_cooldowns(
+            &mut dimmed,
+            game.keys,
+            [false, false, true, false, true, false, true],
+            0.10,
+        );
+        assert_ne!(dimmed[E], frame[E]);
+        assert_eq!(dimmed[E], Rgb::BLACK.mix(frame[E], 0.10));
+        assert_eq!(dimmed[D], Rgb::BLACK.mix(frame[D], 0.10));
+        assert_eq!(dimmed[25], Rgb::BLACK.mix(frame[25], 0.10));
+        dimmed[D] = frame[D];
+        dimmed[25] = frame[25];
+        dimmed[E] = frame[E];
+        assert_eq!(dimmed, frame);
     }
 
     #[test]

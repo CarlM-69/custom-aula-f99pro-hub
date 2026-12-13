@@ -8,6 +8,10 @@ mod audio;
 #[cfg(windows)]
 mod league;
 #[cfg(windows)]
+mod league_bindings;
+#[cfg(windows)]
+mod league_hud;
+#[cfg(windows)]
 mod live;
 
 use std::{env, process::ExitCode, time::Duration};
@@ -16,7 +20,7 @@ const HELP: &str = "AULA F99 Pro Hub
 
 Usage
   aula-hub detect
-  aula-hub run [--preview] [--agent NAME] [--seconds N]
+  aula-hub run [--preview] [--agent NAME] [--cooldown-brightness N] [--seconds N]
   aula-hub demo [AGENT]
   aula-hub --help
 
@@ -24,6 +28,7 @@ detect    Check for the keyboard over wired USB or 2.4 GHz (default).
 run       Run live desktop audio and game lighting on Windows. Ctrl+C stops it.
 --preview View the live frames in the terminal without sending RGB to the keyboard.
 --agent   Override the detected VALORANT agent while the game is running.
+--cooldown-brightness N   Percentage brightness of League keys on cooldown (default 10).
 demo      Preview the combined lighting with simulated audio. Use an agent name
           such as Jett for VALORANT, or omit it for the League example.";
 
@@ -32,6 +37,7 @@ struct RunOptions {
     preview: bool,
     agent: Option<lighting::GameLighting>,
     duration: Option<Duration>,
+    cooldown_brightness: Option<u8>,
 }
 
 impl RunOptions {
@@ -46,6 +52,14 @@ impl RunOptions {
                     options.agent = Some(
                         valorant::lighting(name)
                             .ok_or_else(|| format!("Unknown VALORANT agent {name}"))?,
+                    );
+                }
+                "--cooldown-brightness" => {
+                    options.cooldown_brightness = Some(
+                        args.next()
+                            .and_then(|value| value.parse::<u8>().ok())
+                            .filter(|&value| value <= 100)
+                            .ok_or("--cooldown-brightness requires a percentage from 0 to 100")?,
                     );
                 }
                 "--seconds" => {

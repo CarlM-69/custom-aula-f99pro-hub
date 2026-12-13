@@ -14,15 +14,15 @@ Leave the command running while you listen or play. Press **Ctrl+C** when you wa
 
 | Source | Lighting |
 | --- | --- |
-| Windows audio | Four bottom-up bars across the numpad. The columns show bass through treble from the default playback device. |
-| League of Legends | **Q W E R** use colors drawn from the champion's loading portrait, including the skin when its art is available. **D F** show spell colors, including yellow Flash, red Ignite, white Mark/Snowball, and purple Teleport. |
+| Windows audio | Four bottom-up bars across the numpad. The columns show bass through treble from the default playback device. Quiet sounds light the bottom rows and louder sounds climb toward the top. |
+| League of Legends | **Q W E R** use the champion's palette. Jax uses a purple palette. Other palettes come from loading portraits when their art is available. **D F** show spell colors, including yellow Flash, red Ignite, white Mark/Snowball, and purple Teleport. |
 | VALORANT | **W A S D** use the agent's primary color. **Q E C X** use its accent color. The agent is detected after the match loads. |
 
-The numpad adopts the current game's palette while it reacts to sound. Game keys stay lit in silence. League reads Riot's Live Client Data API and falls back to the default hub palette if the portrait cannot load. VALORANT reads local agent changes from the game log. Use `--agent Jett` after `run` to set the VALORANT palette manually while that game is running. Game lighting uses the standard key bindings. [Riot Live Client Data API and Data Dragon](https://developer.riotgames.com/docs/lol) · [VALORANT roster](https://playvalorant.com/en-us/agents/)
+The numpad adopts the current game's palette while it reacts to sound. Game keys stay lit in silence. League reads Riot's Live Client Data API and falls back to the default hub palette if the portrait cannot load. VALORANT reads local agent changes from the game log. Use `--agent Jett` after `run` to set the VALORANT palette manually while that game is running. VALORANT lighting uses the standard key bindings. In League, champion abilities, summoner spells, and the equipped trinket use the keyboard bindings saved in League. An ability or item with a visible countdown keeps a faint glow and returns to its full color when ready. The trinket key uses yellow for Stealth Ward, red for Oracle Lens, and blue for Farsight Alteration. Use `--cooldown-brightness N` after `run` to adjust cooldown brightness from 0 to 100 percent (default 10). Keep League focused in windowed or borderless mode and set Ability Cooldown Display to show numbers. [Riot Live Client Data API and Data Dragon](https://developer.riotgames.com/docs/lol) · [VALORANT roster](https://playvalorant.com/en-us/agents/)
 
 ## Preview and detect
 
-Use `run --preview` in place of `run` to see live desktop audio and game colors in the terminal, including when using the receiver. The commands below also work without launching a game.
+Run `cargo run --locked -- run` to light the keyboard over USB. Use `run --preview` to see live desktop audio and game colors in the terminal, including when using the receiver. The commands below also work without launching a game.
 
 ```powershell
 cargo run --locked -- detect

@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::lighting::{
-    self, A, Bands, C, D, E, F, Frame, GameKeys, GameLighting, NUMPAD, Palette, Q, R, Rgb, S, W, X,
+    self, A, Bands, C, D, E, Frame, GameKeys, GameLighting, NUMPAD, Palette, Q, Rgb, S, W, X,
 };
 
 const NUMPAD_LABELS: [[&str; 4]; 5] = [
@@ -70,9 +70,19 @@ impl Preview {
                 vec![(A, "A"), (S, "S"), (D, "D")],
                 vec![(X, "X"), (C, "C")],
             ],
-            Some(GameKeys::League { .. }) => [
-                vec![(Q, "Q"), (W, "W"), (E, "E"), (R, "R")],
-                vec![(D, "D"), (F, "F")],
+            Some(GameKeys::League {
+                bindings, trinket, ..
+            }) => [
+                bindings[..4]
+                    .iter()
+                    .flatten()
+                    .map(|key| (key.1, key.0))
+                    .collect(),
+                bindings[4..if trinket.is_some() { 7 } else { 6 }]
+                    .iter()
+                    .flatten()
+                    .map(|key| (key.1, key.0))
+                    .collect(),
                 Vec::new(),
             ],
             None => std::array::from_fn(|_| Vec::new()),
@@ -147,8 +157,9 @@ pub fn demo(agent: Option<GameLighting>) -> io::Result<()> {
         title: "League · Annie · D Flash · F Ignite".into(),
         palette: Palette::hex(0xAA3174, 0xFD8A3F),
         keys: GameKeys::League {
-            d: Rgb::hex(0xFFFF00),
-            f: Rgb::hex(0xFF2222),
+            bindings: lighting::DEFAULT_LEAGUE_BINDINGS,
+            spells: [Rgb::hex(0xFFB000), Rgb::hex(0xFF0000)],
+            trinket: Some(Rgb::hex(0xFFB000)),
         },
     });
     let mut preview = Preview::new()?;

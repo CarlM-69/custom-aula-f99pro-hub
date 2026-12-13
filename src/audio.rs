@@ -14,6 +14,8 @@ use crate::lighting::Bands;
 const WINDOW: usize = 2048;
 const HOP: usize = WINDOW / 2;
 const BAND_EDGES: [f32; 5] = [45.0, 160.0, 520.0, 2000.0, 9500.0];
+const SILENCE_DBFS: f32 = -54.0;
+const FULL_HEIGHT_DBFS: f32 = -10.0;
 
 pub struct AudioStatus {
     pub name: String,
@@ -124,21 +126,27 @@ struct Spectrum {
     window: [f32; WINDOW],
     samples: Vec<f32>,
     rate: f32,
+    power_to_mean_square: f32,
 }
 
 impl Spectrum {
     fn new(rate: u32) -> Self {
         let fft = FftPlanner::new().plan_fft_forward(WINDOW);
         let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+        let window = std::array::from_fn(|index| {
+            0.5 - 0.5 * (TAU * index as f32 / (WINDOW - 1) as f32).cos()
+        });
+        let window_power = window.iter().map(|weight| weight * weight).sum::<f32>();
+        // Compensate for the Hann window and the omitted negative frequencies.
+        let power_to_mean_square = 2.0 / (WINDOW as f32 * window_power);
         Self {
             bins: [Complex32::default(); WINDOW],
             fft,
             scratch,
-            window: std::array::from_fn(|index| {
-                0.5 - 0.5 * (TAU * index as f32 / (WINDOW - 1) as f32).cos()
-            }),
+            window,
             samples: Vec::with_capacity(WINDOW),
             rate: rate as f32,
+            power_to_mean_square,
         }
     }
 
@@ -158,20 +166,24 @@ impl Spectrum {
         self.samples.copy_within(HOP.., 0);
         self.samples.truncate(WINDOW - HOP);
 
-        let bands = std::array::from_fn(|band| {
-            let to_bin =
-                |frequency| ((frequency / self.rate * WINDOW as f32) as usize).clamp(1, WINDOW / 2);
+        let to_bin =
+            |frequency| ((frequency / self.rate * WINDOW as f32) as usize).clamp(1, WINDOW / 2);
+        let powers: Bands = std::array::from_fn(|band| {
             let low = to_bin(BAND_EDGES[band]);
             let high = to_bin(BAND_EDGES[band + 1]);
-            let energy = self.bins[low..high]
-                .iter()
-                .map(|bin| bin.norm_sqr())
-                .sum::<f32>();
-            let magnitude = energy.sqrt() * 3.25 / WINDOW as f32;
-            let db = 20.0 * magnitude.max(0.000_001).log10();
-            ((db + 56.0) / 46.0).clamp(0.0, 1.0)
+            self.bins[low..high].iter().map(|bin| bin.norm_sqr()).sum()
         });
-        Some(bands)
+
+        let mean_square = powers.iter().sum::<f32>() * self.power_to_mean_square;
+        let loudness_dbfs = 10.0 * mean_square.log10();
+        if loudness_dbfs <= SILENCE_DBFS {
+            return Some([0.0; 4]);
+        }
+
+        let height = ((loudness_dbfs - SILENCE_DBFS) / (FULL_HEIGHT_DBFS - SILENCE_DBFS)).min(1.0);
+        let peak = powers.iter().copied().fold(0.0, f32::max);
+        // Total loudness sets the tallest bar. The spectrum sets each column's share.
+        Some(powers.map(|power| height * (power / peak).powf(0.25)))
     }
 }
 
@@ -193,5 +205,30 @@ mod tests {
             .unwrap();
         assert!(bands[2] > 0.7);
         assert!(bands[0] < 0.10 && bands[1] < 0.10 && bands[3] < 0.10);
+    }
+
+    #[test]
+    fn the_same_tone_reaches_more_numpad_rows_as_it_gets_louder() {
+        use crate::lighting::{NUMPAD, Rgb, compose};
+
+        let lit_rows = |amplitude: f32| {
+            let mut spectrum = Spectrum::new(48_000);
+            let bands = (0..WINDOW)
+                .filter_map(|index| {
+                    spectrum.push(amplitude * (TAU * 1000.0 * index as f32 / 48_000.0).sin())
+                })
+                .last()
+                .unwrap();
+            let frame = compose(bands, None);
+            NUMPAD
+                .iter()
+                .filter(|row| frame[row[2]] != Rgb::BLACK)
+                .count()
+        };
+
+        assert_eq!(lit_rows(0.001), 0);
+        assert_eq!(lit_rows(0.006), 1);
+        assert_eq!(lit_rows(0.045), 3);
+        assert_eq!(lit_rows(0.45), 5);
     }
 }

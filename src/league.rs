@@ -5,7 +5,8 @@ use image::{ImageFormat, RgbImage};
 use serde::Deserialize;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-use crate::lighting::{GameKeys, GameLighting, Palette, Rgb};
+use crate::league_bindings::BindingReader;
+use crate::lighting::{GameKeys, GameLighting, KeyboardKey, Palette, Rgb};
 
 const LIVE_API: &str = "https://127.0.0.1:2999/liveclientdata";
 const DATA_DRAGON: &str = "https://ddragon.leagueoflegends.com";
@@ -13,6 +14,7 @@ const RETRY_ART_AFTER: Duration = Duration::from_secs(30);
 
 pub struct League {
     local: ureq::Agent,
+    bindings: BindingReader,
     art: ureq::Agent,
     recent: HashMap<(String, u32), Palette>,
     retry_art_at: Instant,
@@ -38,6 +40,7 @@ impl League {
             .into();
         Ok(Self {
             local,
+            bindings: BindingReader::new(),
             art,
             recent: HashMap::new(),
             retry_art_at: Instant::now(),
@@ -63,18 +66,32 @@ impl League {
             .read_json()?;
         Ok(active_player(&active, &players).map(|player| {
             let palette = self.palette(player);
+            let bindings = self.bindings.poll();
             let spells = &player.summoner_spells;
+            let trinket = player
+                .items
+                .iter()
+                .find(|item| item.slot == 6)
+                .and_then(|item| trinket_profile(item.item_id));
+            let spell_label = |index: usize, name: &str| {
+                bindings[index].map_or_else(String::new, |KeyboardKey(key, _)| {
+                    format!(" · {key} {name}")
+                })
+            };
+            let trinket_label = trinket.map_or_else(String::new, |(name, _)| spell_label(6, name));
             GameLighting {
                 title: format!(
-                    "League · {} · D {} · F {}",
+                    "League · {}{}{}{}",
                     player.champion_name,
-                    spells.one.label(),
-                    spells.two.label()
+                    spell_label(4, spells.one.label()),
+                    spell_label(5, spells.two.label()),
+                    trinket_label,
                 ),
                 palette,
                 keys: GameKeys::League {
-                    d: spell_color(&spells.one),
-                    f: spell_color(&spells.two),
+                    bindings,
+                    spells: [spell_color(&spells.one), spell_color(&spells.two)],
+                    trinket: trinket.map(|(_, color)| color),
                 },
             }
         }))
@@ -84,6 +101,9 @@ impl League {
         let Some(champion) = player.champion_id() else {
             return Palette::AUDIO;
         };
+        if champion == "Jax" {
+            return Palette::hex(0x711DFF, 0xB530F5);
+        }
         let key = (champion.to_owned(), player.skin_id);
         if let Some(&palette) = self.recent.get(&key) {
             return palette;
@@ -120,6 +140,25 @@ struct Player {
     riot_id_game_name: String,
     #[serde(default)]
     summoner_spells: SummonerSpells,
+    #[serde(default)]
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    #[serde(rename = "itemID")]
+    item_id: u32,
+    slot: i32,
+}
+
+fn trinket_profile(item_id: u32) -> Option<(&'static str, Rgb)> {
+    let (name, color) = match item_id {
+        3340 => ("Stealth Ward", 0xFFB000),
+        3364 => ("Oracle Lens", 0xFF0000),
+        3363 => ("Farsight Alteration", 0x166BFF),
+        _ => return None,
+    };
+    Some((name, Rgb::hex(color)))
 }
 
 impl Player {
@@ -188,9 +227,9 @@ fn spell_color(spell: &Spell) -> Rgb {
     let display = spell.display_name.to_ascii_lowercase();
     let has = |identifier: &str, name: &str| raw.contains(identifier) || display == name;
     let color = if has("flash", "flash") {
-        0xFFFF00
+        0xFFB000
     } else if has("summonerdot", "ignite") {
-        0xFF2222
+        0xFF0000
     } else if has("snowball", "mark") || display == "snowball" {
         0xFFFFFF
     } else if has("teleport", "teleport") {
@@ -329,8 +368,8 @@ mod tests {
         let player = active_player("Same#Team", &players).unwrap();
         assert_eq!(player.champion_id(), Some("Annie"));
         assert_eq!(player.skin_id, 2);
-        assert_eq!(spell_color(&player.summoner_spells.one), Rgb(255, 255, 0));
-        assert_eq!(spell_color(&player.summoner_spells.two), Rgb(255, 34, 34));
+        assert_eq!(spell_color(&player.summoner_spells.one), Rgb(255, 176, 0));
+        assert_eq!(spell_color(&player.summoner_spells.two), Rgb(255, 0, 0));
     }
 
     #[test]
@@ -345,5 +384,22 @@ mod tests {
         let Palette(primary, accent) = art_palette(&image);
         assert!(primary.0 > primary.2);
         assert!(accent.2 > accent.0);
+    }
+
+    #[test]
+    fn every_supported_trinket_uses_its_vision_color() {
+        assert_eq!(
+            trinket_profile(3340),
+            Some(("Stealth Ward", Rgb::hex(0xFFB000)))
+        );
+        assert_eq!(
+            trinket_profile(3364),
+            Some(("Oracle Lens", Rgb::hex(0xFF0000)))
+        );
+        assert_eq!(
+            trinket_profile(3363),
+            Some(("Farsight Alteration", Rgb::hex(0x166BFF)))
+        );
+        assert_eq!(trinket_profile(2055), None);
     }
 }

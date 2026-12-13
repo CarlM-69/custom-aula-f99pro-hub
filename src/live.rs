@@ -11,6 +11,7 @@ use crate::RunOptions;
 use crate::audio::{self, AudioStatus};
 use crate::keyboard::{self, Connection};
 use crate::league::League;
+use crate::league_hud::Hud;
 use crate::lighting::{self, Frame, GameLighting, LED_COUNT, Rgb};
 use crate::preview::{FRAME_INTERVAL, Preview};
 use crate::valorant;
@@ -36,6 +37,9 @@ pub fn run(options: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         let result = (|| {
             let mut preview = options.preview.then(Preview::new).transpose()?;
             let mut last_device = String::new();
+            let mut hud = Hud::new();
+            let mut hud_keys = None;
+            let cooldown_brightness = f32::from(options.cooldown_brightness.unwrap_or(10)) / 100.0;
             let mut last_game = None;
             let mut last_audio = String::new();
             let mut levels = [0.0; 4];
@@ -63,7 +67,24 @@ pub fn run(options: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
 
                 let game = game.lock().unwrap().clone();
                 let status = device.lock().unwrap().clone();
-                let composed = lighting::compose(levels, game.as_ref());
+                let mut composed = lighting::compose(levels, game.as_ref());
+                let league_keys = game
+                    .as_ref()
+                    .map(|game| game.keys)
+                    .filter(|keys| matches!(keys, lighting::GameKeys::League { .. }));
+                if league_keys != hud_keys {
+                    hud.reset();
+                    hud_keys = league_keys;
+                }
+                let cooldowns = hud.poll(league_keys.is_some());
+                if let Some(keys) = league_keys {
+                    lighting::apply_league_cooldowns(
+                        &mut composed,
+                        keys,
+                        cooldowns,
+                        cooldown_brightness,
+                    );
+                }
                 *frame.lock().unwrap() = composed;
 
                 if let Some(preview) = &mut preview {
