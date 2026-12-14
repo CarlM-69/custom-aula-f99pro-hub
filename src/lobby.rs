@@ -211,7 +211,12 @@ impl LobbyLighting {
         for (index, slots) in COLUMNS.iter().take(edge.ceil() as usize).enumerate() {
             // Keep the champion gradient across the board and fade only the drain edge.
             let step = index * 11 / (COLUMNS.len() - 1);
-            let base = palette.0.mix(palette.1, step as f32 / 11.0);
+            let position = step as f32 / 11.0;
+            let base = if matches!(self, Self::Select { .. }) {
+                palette.champion_shade(position)
+            } else {
+                palette.0.mix(palette.1, position)
+            };
             let intensity = (edge - index as f32).clamp(0.0, 1.0);
             let color = Rgb::BLACK.mix(base, brightness * intensity * intensity);
             for &slot in *slots {
@@ -241,9 +246,7 @@ fn render_finalization(timer: Timer, now: Instant, beat_time: Instant, palette: 
         } else {
             preview_level
         };
-        let base = palette
-            .0
-            .mix(palette.1, index as f32 / (ROWS.len() - 1) as f32);
+        let base = palette.champion_shade(index as f32 / (ROWS.len() - 1) as f32);
         let color = Rgb::BLACK.mix(base, fade * brightness);
         for &slot in *slots {
             frame[slot] = color;

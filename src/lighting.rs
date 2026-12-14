@@ -21,6 +21,27 @@ impl Rgb {
         )
     }
 
+    fn chroma(self) -> u8 {
+        let Self(red, green, blue) = self;
+        red.max(green).max(blue) - red.min(green).min(blue)
+    }
+
+    fn clear_led_hue(self) -> Self {
+        let Self(red, green, blue) = self;
+        let peak = red.max(green).max(blue);
+        let chroma = self.chroma();
+        let floor = peak / 5;
+        if chroma == 0 || peak - chroma <= floor {
+            return self;
+        }
+        // Lower the shared white component while preserving hue and peak brightness.
+        let adjust = |channel: u8| {
+            let offset = u16::from(peak - channel) * u16::from(peak - floor);
+            peak - ((offset + u16::from(chroma) / 2) / u16::from(chroma)) as u8
+        };
+        Self(adjust(red), adjust(green), adjust(blue))
+    }
+
     // Keep a dimmed key visible instead of turning it off completely.
     pub fn dim(self, amount: f32) -> Self {
         if amount <= 0.0 {
@@ -44,6 +65,18 @@ impl Palette {
 
     pub const fn hex(primary: u32, accent: u32) -> Self {
         Self(Rgb::hex(primary), Rgb::hex(accent))
+    }
+
+    pub fn champion_shade(self, amount: f32) -> Rgb {
+        let base = self.0.clear_led_hue();
+        let accent = self.1.clear_led_hue();
+        let shared_chroma = base.chroma().min(accent.chroma());
+        if u16::from(base.mix(accent, 0.5).chroma()) * 2 < u16::from(shared_chroma) {
+            // Opposing hues produce a gray midpoint in RGB. Give each hue its own keys.
+            if amount < 0.65 { base } else { accent }
+        } else {
+            base.mix(accent, amount).clear_led_hue()
+        }
     }
 }
 
@@ -227,6 +260,7 @@ pub fn compose_with_audio_palette(
 ) -> Frame {
     let mut frame = [Rgb::BLACK; LED_COUNT];
     let palette = game.map_or(desktop, |game| game.palette);
+    let league = game.is_some_and(|game| matches!(game.keys, GameKeys::League { .. }));
 
     // Tall and wide keys share one LED. Use the brightest cell they occupy.
     let mut strengths = [0.0_f32; LED_COUNT];
@@ -235,9 +269,12 @@ pub fn compose_with_audio_palette(
             let strength =
                 (bands[column].clamp(0.0, 1.0) * NUMPAD.len() as f32 - row as f32).clamp(0.0, 1.0);
             if strength > strengths[slot] {
-                let color = palette
-                    .0
-                    .mix(palette.1, row as f32 / (NUMPAD.len() - 1) as f32);
+                let position = row as f32 / (NUMPAD.len() - 1) as f32;
+                let color = if league {
+                    palette.champion_shade(position)
+                } else {
+                    palette.0.mix(palette.1, position)
+                };
                 frame[slot] = Rgb::BLACK.mix(color, strength);
                 strengths[slot] = strength;
             }
@@ -252,7 +289,7 @@ pub fn compose_with_audio_palette(
                 trinket,
             } => {
                 let ability_colors =
-                    [0.0, 0.25, 0.55, 1.0].map(|amount| Some(palette.0.mix(palette.1, amount)));
+                    [0.0, 0.25, 0.55, 1.0].map(|amount| Some(palette.champion_shade(amount)));
                 let colors = ability_colors
                     .into_iter()
                     .chain(spells.map(Some))

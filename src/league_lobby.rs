@@ -12,6 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::league::{self, League};
 use crate::league_bindings::locate_config;
+use crate::league_palette;
 use crate::lighting::Palette;
 use crate::lobby::{LobbyLighting, READY_TIME, ReadyResponse, Timer};
 
@@ -31,7 +32,20 @@ pub struct Lobby {
 impl Lobby {
     pub fn snapshot(&self) -> Option<(LobbyLighting, Option<(u32, Palette)>)> {
         let lighting = (*self.lighting.lock().unwrap())?;
-        Some((lighting, *self.palette.lock().unwrap()))
+        let palette = match lighting {
+            LobbyLighting::Select {
+                champion: Some(id), ..
+            } => league_palette::by_id(id)
+                .map(|palette| (id, palette))
+                .or_else(|| {
+                    self.palette
+                        .lock()
+                        .unwrap()
+                        .filter(|(champion, _)| *champion == id)
+                }),
+            _ => None,
+        };
+        Some((lighting, palette))
     }
 
     pub fn follow(&self, stop: &AtomicBool) {
@@ -105,20 +119,22 @@ impl Lobby {
             }
 
             *self.lighting.lock().unwrap() = lighting;
-            if let Some(client) = &connection {
-                if lighting.is_some() && champions.is_empty() && now >= next_catalog {
+            let unknown_champion = match lighting {
+                Some(LobbyLighting::Select {
+                    champion: Some(id), ..
+                }) if league_palette::by_id(id).is_none() => Some(id),
+                _ => None,
+            };
+            if unknown_champion.is_some() && champions.is_empty() && now >= next_catalog {
+                if let Some(client) = &connection {
                     next_catalog = now + Duration::from_secs(2);
                     if let Ok(catalog) = client.get::<Vec<Champion>>(&agent, CHAMPIONS) {
                         champions = champion_aliases(catalog);
                     }
                 }
             }
-            let desired = match lighting {
-                Some(LobbyLighting::Select {
-                    champion: Some(id), ..
-                }) => champions.get(&id).map(|alias| (id, alias.clone())),
-                _ => None,
-            };
+            let desired =
+                unknown_champion.and_then(|id| champions.get(&id).map(|alias| (id, alias.clone())));
             *self.request.lock().unwrap() = desired;
 
             thread::sleep(POLL_INTERVAL);
@@ -407,6 +423,23 @@ mod tests {
         let repeat = check(0.0).lighting(later, Some(start));
         assert_eq!(repeat.render(later, None), start.render(later, None));
         assert_ne!(repeat.render(later, None), start.render(now, None));
+    }
+
+    #[test]
+    fn draft_jinx_turns_pink_without_waiting_for_artwork() {
+        let lobby = Lobby::default();
+        let now = Instant::now();
+        let total = Duration::from_secs(30);
+        *lobby.lighting.lock().unwrap() = Some(LobbyLighting::Select {
+            timer: Timer::new(now, total, total),
+            champion: Some(222),
+            finalizing: false,
+        });
+        let (state, palette) = lobby.snapshot().unwrap();
+        assert_eq!(
+            state.render(now, palette)[0],
+            crate::lighting::Rgb::hex(0xFF168C)
+        );
     }
 
     #[test]

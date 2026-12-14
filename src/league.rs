@@ -6,6 +6,7 @@ use serde::Deserialize;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 use crate::league_bindings::BindingReader;
+use crate::league_palette;
 use crate::lighting::{GameKeys, GameLighting, KeyboardKey, Palette, Rgb};
 
 const LIVE_API: &str = "https://127.0.0.1:2999/liveclientdata";
@@ -113,8 +114,8 @@ impl League {
         if champion.is_empty() || !champion.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return None;
         }
-        if champion == "Jax" {
-            return Some(Palette::hex(0x711DFF, 0xB530F5));
+        if let Some(theme) = league_palette::by_name(champion) {
+            return Some(theme);
         }
         let key = (champion.to_owned(), skin_id);
         if let Some(&palette) = self.recent.get(&key) {
@@ -381,6 +382,16 @@ mod tests {
         assert_eq!(player.skin_id, 2);
         assert_eq!(spell_color(&player.summoner_spells.one), Rgb(255, 176, 0));
         assert_eq!(spell_color(&player.summoner_spells.two), Rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn live_jinx_uses_her_theme_even_when_a_skin_is_equipped() {
+        let mut league = League::new().unwrap();
+        let player: Player = serde_json::from_str(
+            r#"{"rawChampionName":"game_character_displayname_Jinx","skinID":222015}"#,
+        )
+        .unwrap();
+        assert_eq!(league.palette(&player), Palette::hex(0xFF168C, 0xFF54B2));
     }
 
     #[test]

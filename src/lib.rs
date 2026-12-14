@@ -16,6 +16,8 @@ mod league_hud;
 #[cfg(windows)]
 mod league_lobby;
 #[cfg(windows)]
+mod league_palette;
+#[cfg(windows)]
 mod live;
 #[cfg(any(windows, test))]
 mod lobby;
