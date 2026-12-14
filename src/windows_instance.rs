@@ -35,6 +35,10 @@ impl NamedHandle {
         Ok(Self(handle))
     }
 
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+
     pub fn signal(&self) -> io::Result<()> {
         if unsafe { SetEvent(self.0) } == 0 {
             return Err(io::Error::last_os_error());
@@ -60,4 +64,3 @@ impl Drop for NamedHandle {
 pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
-

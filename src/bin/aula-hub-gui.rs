@@ -11,4 +11,3 @@ fn main() {
 fn main() {
     eprintln!("AulaHub is a Windows desktop app.");
 }
-

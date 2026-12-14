@@ -2,9 +2,23 @@
 
 A Windows RGB controller for the AULA F99 Pro. It discovers the keyboard over USB or the 2.4 GHz receiver and reconnects automatically. Live effects can stream over USB or the 2.4 GHz receiver. Wireless frames use up to 17 distinct colors per update to fit the receiver protocol. [F99 Pro protocol notes](https://github.com/xx12ek/aula-f99-pro-hub/blob/main/docs/PROTOCOL.md)
 
-## Run on Windows
+## Windows app
 
-Use stable Rust with the MSVC toolchain and Visual Studio Build Tools with Desktop development with C++. Run the hub from PowerShell in the project folder.
+Open **AulaHub.exe**. The app starts on **Device** and detects the keyboard over USB or the 2.4 GHz receiver. Once it connects, **Desktop audio** lets you set and preview the bottom and top colors of the numpad bars. **Apply colors** saves the desktop palette. League and VALORANT use their game palettes.
+
+In **Settings**, enable **Run when I sign in to Windows** to launch in the system tray. Closing the window keeps lighting running. Click the tray icon to reopen the window, or choose **Quit AULA Hub** from its menu to exit.
+
+Build the windowed executable on Windows with stable Rust and Visual Studio Build Tools with Desktop development with C++.
+
+```powershell
+cargo build --release --locked --bin AulaHub
+```
+
+The result is `target\release\AulaHub.exe`. Put it in its permanent location before enabling Windows startup.
+
+## Command-line tools
+
+The original CLI is available from PowerShell in the project folder. Exit the tray app first when using a CLI command that sends lighting.
 
 ```powershell
 cargo run --locked -- run

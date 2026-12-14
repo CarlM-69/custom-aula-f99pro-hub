@@ -20,39 +20,39 @@ demo      Preview the combined lighting with simulated audio. Use an agent name
           such as Jett for VALORANT, or omit it for the League example.";
 
 fn parse_run_options(args: &[String]) -> Result<RunOptions, String> {
-        let mut options = RunOptions::default();
-        let mut args = args.iter();
-        while let Some(flag) = args.next() {
-            match flag.as_str() {
-                "--preview" => options.preview = true,
-                "--agent" => {
-                    let name = args.next().ok_or("--agent requires an agent name")?;
-                    options.agent = Some(
-                        valorant::lighting(name)
-                            .ok_or_else(|| format!("Unknown VALORANT agent {name}"))?,
-                    );
-                }
-                "--cooldown-brightness" => {
-                    options.cooldown_brightness = Some(
-                        args.next()
-                            .and_then(|value| value.parse::<u8>().ok())
-                            .filter(|&value| value <= 100)
-                            .ok_or("--cooldown-brightness requires a percentage from 0 to 100")?,
-                    );
-                }
-                "--seconds" => {
-                    let seconds = args
-                        .next()
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .filter(|&value| value > 0)
-                        .ok_or("--seconds requires a positive whole number")?;
-                    options.duration = Some(Duration::from_secs(seconds));
-                }
-                _ => return Err(format!("Unknown option {flag}")),
+    let mut options = RunOptions::default();
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--preview" => options.preview = true,
+            "--agent" => {
+                let name = args.next().ok_or("--agent requires an agent name")?;
+                options.agent = Some(
+                    valorant::lighting(name)
+                        .ok_or_else(|| format!("Unknown VALORANT agent {name}"))?,
+                );
             }
+            "--cooldown-brightness" => {
+                options.cooldown_brightness = Some(
+                    args.next()
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .filter(|&value| value <= 100)
+                        .ok_or("--cooldown-brightness requires a percentage from 0 to 100")?,
+                );
+            }
+            "--seconds" => {
+                let seconds = args
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|&value| value > 0)
+                    .ok_or("--seconds requires a positive whole number")?;
+                options.duration = Some(Duration::from_secs(seconds));
+            }
+            _ => return Err(format!("Unknown option {flag}")),
         }
-        Ok(options)
     }
+    Ok(options)
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();

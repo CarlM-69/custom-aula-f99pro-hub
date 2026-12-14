@@ -32,7 +32,10 @@ pub(crate) struct DeviceStatus {
 
 impl DeviceStatus {
     fn searching() -> Self {
-        Self { connection: Connection::Absent, detail: SEARCHING.into() }
+        Self {
+            connection: Connection::Absent,
+            detail: SEARCHING.into(),
+        }
     }
 
     pub fn connected(&self) -> bool {
@@ -87,7 +90,10 @@ impl Engine {
                     state.status.lock().unwrap().error = Some(error.to_string());
                 }
             })?;
-        Ok(Self { shared, worker: Some(worker) })
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+        })
     }
 
     pub fn status(&self) -> LiveStatus {
@@ -181,7 +187,8 @@ fn run_engine(
                 let game = game.lock().unwrap().clone();
                 let status = device.lock().unwrap().clone();
                 let desktop = *shared.desktop_palette.lock().unwrap();
-                let mut composed = lighting::compose_with_audio_palette(levels, game.as_ref(), desktop);
+                let mut composed =
+                    lighting::compose_with_audio_palette(levels, game.as_ref(), desktop);
                 let league_keys = game
                     .as_ref()
                     .map(|game| game.keys)
@@ -238,7 +245,11 @@ fn run_engine(
                     *shared.status.lock().unwrap() = LiveStatus {
                         device: status,
                         audio: name,
-                        scene: if lobby.is_none() && game.is_none() { "Desktop audio".into() } else { title.to_owned() },
+                        scene: if lobby.is_none() && game.is_none() {
+                            "Desktop audio".into()
+                        } else {
+                            title.to_owned()
+                        },
                         frame: composed,
                         error: None,
                     };
@@ -307,7 +318,11 @@ fn drive_keyboard(
                     let (connection, found) = keyboard::find(&api);
                     *status.lock().unwrap() = DeviceStatus {
                         connection,
-                        detail: if preview { format!("{connection} · preview") } else { connection.to_string() },
+                        detail: if preview {
+                            format!("{connection} · preview")
+                        } else {
+                            connection.to_string()
+                        },
                     };
                     if !preview {
                         wireless = connection == Connection::Receiver;
@@ -320,7 +335,9 @@ fn drive_keyboard(
                                 Err(error) => {
                                     *status.lock().unwrap() = DeviceStatus {
                                         connection: Connection::ReceiverOnly,
-                                        detail: format!("Could not start 2.4 GHz lighting ({error})"),
+                                        detail: format!(
+                                            "Could not start 2.4 GHz lighting ({error})"
+                                        ),
                                     };
                                     false
                                 }

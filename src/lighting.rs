@@ -220,7 +220,11 @@ pub fn compose(bands: Bands, game: Option<&GameLighting>) -> Frame {
     compose_with_audio_palette(bands, game, Palette::AUDIO)
 }
 
-pub fn compose_with_audio_palette(bands: Bands, game: Option<&GameLighting>, desktop: Palette) -> Frame {
+pub fn compose_with_audio_palette(
+    bands: Bands,
+    game: Option<&GameLighting>,
+    desktop: Palette,
+) -> Frame {
     let mut frame = [Rgb::BLACK; LED_COUNT];
     let palette = game.map_or(desktop, |game| game.palette);
 
@@ -299,6 +303,34 @@ pub fn apply_league_cooldowns(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_audio_palette_applies_only_without_game_lighting() {
+        let custom = Palette::hex(0x02AA11, 0xFF4400);
+        let bands = [1.0; 4];
+        let desktop = compose_with_audio_palette(bands, None, custom);
+        assert_eq!(desktop[91], custom.1);
+        assert_eq!(desktop[101], custom.0);
+
+        for keys in [
+            GameKeys::Valorant,
+            GameKeys::League {
+                bindings: DEFAULT_LEAGUE_BINDINGS,
+                spells: [Rgb::hex(0xFFAA00), Rgb::hex(0xFF0000)],
+                trinket: None,
+            },
+        ] {
+            let game = GameLighting {
+                title: String::from("Game"),
+                palette: Palette::hex(0xAA33FF, 0x4422AA),
+                keys,
+            };
+            assert_eq!(
+                compose_with_audio_palette(bands, Some(&game), custom),
+                compose(bands, Some(&game))
+            );
+        }
+    }
 
     #[test]
     fn audio_and_league_share_the_frame_and_keep_spell_colors() {
