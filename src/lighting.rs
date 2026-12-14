@@ -217,8 +217,12 @@ pub const NUMPAD: [[usize; 4]; 5] = [
 ];
 
 pub fn compose(bands: Bands, game: Option<&GameLighting>) -> Frame {
+    compose_with_audio_palette(bands, game, Palette::AUDIO)
+}
+
+pub fn compose_with_audio_palette(bands: Bands, game: Option<&GameLighting>, desktop: Palette) -> Frame {
     let mut frame = [Rgb::BLACK; LED_COUNT];
-    let palette = game.map_or(Palette::AUDIO, |game| game.palette);
+    let palette = game.map_or(desktop, |game| game.palette);
 
     // Tall and wide keys share one LED. Use the brightest cell they occupy.
     let mut strengths = [0.0_f32; LED_COUNT];

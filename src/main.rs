@@ -1,30 +1,17 @@
-mod keyboard;
-mod lighting;
-mod preview;
-mod valorant;
-
-#[cfg(windows)]
-mod audio;
-#[cfg(windows)]
-mod league;
-#[cfg(windows)]
-mod league_bindings;
-#[cfg(windows)]
-mod league_hud;
-#[cfg(windows)]
-mod live;
-
+use aula_hub::{RunOptions, keyboard, preview, valorant};
 use std::{env, process::ExitCode, time::Duration};
 
 const HELP: &str = "AULA F99 Pro Hub
 
 Usage
   aula-hub detect
+  aula-hub wireless-probe
   aula-hub run [--preview] [--agent NAME] [--cooldown-brightness N] [--seconds N]
   aula-hub demo [AGENT]
   aula-hub --help
 
 detect    Check for the keyboard over wired USB or 2.4 GHz (default).
+wireless-probe   Test temporary per-key colors on F and J over 2.4 GHz (Windows).
 run       Run live desktop audio and game lighting on Windows. Ctrl+C stops it.
 --preview View the live frames in the terminal without sending RGB to the keyboard.
 --agent   Override the detected VALORANT agent while the game is running.
@@ -32,17 +19,8 @@ run       Run live desktop audio and game lighting on Windows. Ctrl+C stops it.
 demo      Preview the combined lighting with simulated audio. Use an agent name
           such as Jett for VALORANT, or omit it for the League example.";
 
-#[derive(Default)]
-struct RunOptions {
-    preview: bool,
-    agent: Option<lighting::GameLighting>,
-    duration: Option<Duration>,
-    cooldown_brightness: Option<u8>,
-}
-
-impl RunOptions {
-    fn parse(args: &[String]) -> Result<Self, String> {
-        let mut options = Self::default();
+fn parse_run_options(args: &[String]) -> Result<RunOptions, String> {
+        let mut options = RunOptions::default();
         let mut args = args.iter();
         while let Some(flag) = args.next() {
             match flag.as_str() {
@@ -76,28 +54,18 @@ impl RunOptions {
         Ok(options)
     }
 
-    fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        #[cfg(windows)]
-        return live::run(self);
-
-        #[cfg(not(windows))]
-        {
-            let _ = self;
-            Err("Live lighting uses Windows audio and game integration. Use demo to preview it here.".into())
-        }
-    }
-}
-
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     let result: Result<(), Box<dyn std::error::Error>> = match args.as_slice() {
         [] => keyboard::detect().map_err(Into::into),
         [command] if command == "detect" => keyboard::detect().map_err(Into::into),
+        #[cfg(windows)]
+        [command] if command == "wireless-probe" => keyboard::wireless_probe(),
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{HELP}");
             Ok(())
         }
-        [command, rest @ ..] if command == "run" => match RunOptions::parse(rest) {
+        [command, rest @ ..] if command == "run" => match parse_run_options(rest) {
             Ok(options) => options.run(),
             Err(error) => {
                 eprintln!("{error}\n\n{HELP}");

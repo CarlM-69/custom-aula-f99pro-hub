@@ -1,6 +1,6 @@
 # AULA F99 Pro Hub
 
-A Windows RGB controller for the AULA F99 Pro. It discovers the keyboard over USB or the 2.4 GHz receiver and reconnects automatically. Per-key lighting runs over wired USB or the 2.4 GHz receiver. Wired needs a USB data cable. The wireless path switches the keyboard to custom per-key mode when it connects. [F99 Pro protocol notes](https://github.com/xx12ek/aula-f99-pro-hub/blob/main/docs/PROTOCOL.md)
+A Windows RGB controller for the AULA F99 Pro. It discovers the keyboard over USB or the 2.4 GHz receiver and reconnects automatically. Live effects can stream over USB or the 2.4 GHz receiver. Wireless frames use up to 17 distinct colors per update to fit the receiver protocol. [F99 Pro protocol notes](https://github.com/xx12ek/aula-f99-pro-hub/blob/main/docs/PROTOCOL.md)
 
 ## Run on Windows
 
@@ -10,7 +10,7 @@ Use stable Rust with the MSVC toolchain and Visual Studio Build Tools with Deskt
 cargo run --locked -- run
 ```
 
-Leave the command running while you listen or play. Press **Ctrl+C** when you want to stop. While the hub streams lighting, it lights the numpad and the current game's keys. The rest of the keys are dark.
+Leave the command running while you listen or play. Press **Ctrl+C** when you want to stop. The hub lights the audio bars on the numpad alongside the current game's keys during a match.
 
 | Source | Lighting |
 | --- | --- |
@@ -20,9 +20,18 @@ Leave the command running while you listen or play. Press **Ctrl+C** when you wa
 
 The numpad adopts the current game's palette while it reacts to sound. Game keys stay lit in silence. League reads Riot's Live Client Data API and falls back to the default hub palette if the portrait cannot load. VALORANT reads local agent changes from the game log. Use `--agent Jett` after `run` to set the VALORANT palette manually while that game is running. VALORANT lighting uses the standard key bindings. In League, champion abilities, summoner spells, and the equipped trinket use the keyboard bindings saved in League. An ability or item with a visible countdown keeps a faint glow and returns to its full color when ready. The trinket key uses yellow for Stealth Ward, red for Oracle Lens, and blue for Farsight Alteration. Use `--cooldown-brightness N` after `run` to adjust cooldown brightness from 0 to 100 percent (default 35). Keep League focused in windowed or borderless mode and set Ability Cooldown Display to show numbers. The hub reads only your own visible HUD and Riot's local game API. It does not read game memory or send input to the game. [Riot Live Client Data API and Data Dragon](https://developer.riotgames.com/docs/lol) · [VALORANT roster](https://playvalorant.com/en-us/agents/)
 
+## League queue and champion select
+
+- **Match found** fills the keyboard with white and fades each column to black from right to left. Accepting fills it light blue. Declining or missing fills it dark red. The result stays lit until the ready-check dialog closes.
+- **Champion select** fades each column from right to left using the champion's colors, or white before a selection. Changing champions recolors the remaining keys while the countdown continues. Each new draft timer refills the board.
+- **Pick countdown** pulses the whole keyboard once per second for the last ten seconds of each pick turn. Each pulse hits at full brightness, fades, and leaves a short dark pause before the next beat.
+- **After everyone locks in**, the keyboard fills from bottom to top on the ten countdown ticks. Four rows first appear at 50% or 75% brightness and go full on the next tick. The other two light fully on their tick. At zero the full keyboard holds for 1.5 seconds, then fades out together before audio and gameplay lighting resume.
+
+The hub reads queue and draft state automatically from the running [League client](https://developer.riotgames.com/docs/lol#league-client-api). The full-keyboard effects work through the same USB and 2.4 GHz outputs as the in-game lighting.
+
 ## Preview and detect
 
-Run `cargo run --locked -- run` to light the keyboard over USB. Use `run --preview` to see live desktop audio and game colors in the terminal, including when using the receiver. The commands below also work without launching a game.
+Run `cargo run --locked -- run` to light the keyboard over USB or 2.4 GHz. Use `run --preview` to see live desktop audio and game colors in the terminal, including when using the receiver. The commands below also work without launching a game.
 
 ```powershell
 cargo run --locked -- detect
@@ -31,6 +40,16 @@ cargo run --locked -- demo Jett
 ```
 
 The demo uses simulated audio and runs for four seconds. The first demo uses a League example and the second uses Jett.
+
+## Wireless RGB test
+
+Switch the keyboard to 2.4 GHz and close any other keyboard lighting app. Run the probe from PowerShell.
+
+```powershell
+cargo run --locked -- wireless-probe
+```
+
+Watch F and J for 12 seconds. They should swap red and blue every two seconds if the keyboard applies the experimental live reports. The test sends temporary lighting frames without saving a profile. A successful HID write confirms that Windows accepted the report. The visible key colors confirm whether the keyboard applied it. [F99 Pro OpenRGB protocol](https://github.com/witchbladeq/AULA-F99-PRO-OpenRGB/blob/main/protocol.md)
 
 ## Docker development
 

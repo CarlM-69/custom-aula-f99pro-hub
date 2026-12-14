@@ -35,6 +35,34 @@ impl Preview {
         })
     }
 
+    #[cfg(windows)]
+    pub fn draw_lobby(&mut self, status: &str, title: &str, frame: &Frame) -> io::Result<()> {
+        if !self.terminal {
+            if self
+                .last_print
+                .is_none_or(|time| time.elapsed() >= Duration::from_secs(1))
+            {
+                writeln!(io::stdout(), "{status} | {title}")?;
+                self.last_print = Some(Instant::now());
+            }
+            return Ok(());
+        }
+
+        let mut screen =
+            format!("\x1b[H\x1b[0mAULA F99 Pro\x1b[K\n{status}\x1b[K\n{title}\x1b[K\n\n");
+        for row in crate::lobby::ROWS.iter().rev() {
+            for &slot in *row {
+                let Rgb(red, green, blue) = frame[slot];
+                let _ = write!(screen, "\x1b[48;2;{red};{green};{blue}m  \x1b[0m ");
+            }
+            screen.push_str("\x1b[K\n");
+        }
+        screen.push_str("\nCtrl+C to stop\x1b[J");
+        let mut output = io::stdout().lock();
+        output.write_all(screen.as_bytes())?;
+        output.flush()
+    }
+
     pub fn draw(
         &mut self,
         status: &str,

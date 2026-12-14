@@ -9,13 +9,21 @@ use crate::lighting::{Frame, LED_COUNT, Rgb};
 
 const WIRED_REPORT_LEN: usize = 520;
 const WIRELESS_REPORT_LEN: usize = 20;
+#[cfg(any(windows, test))]
+const WIRELESS_MAX_FRAGMENTS: usize = 14;
+#[cfg(windows)]
+const WIRELESS_FRAGMENT_GAP: Duration = Duration::from_millis(10);
+#[cfg(windows)]
+pub const WIRELESS_MAX_FRAME_TIME: Duration =
+    WIRELESS_FRAGMENT_GAP.saturating_mul((WIRELESS_MAX_FRAGMENTS - 1) as u32);
 const MODEL_F99_PRO: u8 = 0x58;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Connection {
     Wired,
     Receiver,
     ReceiverOnly,
+    #[default]
     Absent,
 }
 
@@ -31,6 +39,18 @@ impl fmt::Display for Connection {
 }
 
 pub fn find(api: &HidApi) -> (Connection, Option<HidDevice>) {
+    // The receiver answers only when the keyboard is on 2.4 GHz. Check it
+    // first, because a charging cable can expose an inactive wired link.
+    let mut receiver = Connection::Absent;
+    for device in api.device_list().filter(|device| is_receiver(device)) {
+        receiver = Connection::ReceiverOnly;
+        if let Ok(handle) = device.open_device(api)
+            && wireless_identity(&handle)
+        {
+            return (Connection::Receiver, Some(handle));
+        }
+    }
+
     for device in api.device_list().filter(|device| is_wired(device)) {
         if let Ok(handle) = device.open_device(api)
             && wired_identity(&handle)
@@ -39,17 +59,7 @@ pub fn find(api: &HidApi) -> (Connection, Option<HidDevice>) {
         }
     }
 
-    let mut connection = Connection::Absent;
-    for device in api.device_list().filter(|device| is_receiver(device)) {
-        connection = Connection::ReceiverOnly;
-        if let Ok(handle) = device.open_device(api)
-            && wireless_identity(&handle)
-        {
-            return (Connection::Receiver, Some(handle));
-        }
-    }
-
-    (connection, None)
+    (receiver, None)
 }
 
 fn signatures(device: &DeviceInfo) -> (u16, u16, u16, u16) {
@@ -129,205 +139,6 @@ fn checksum(bytes: &[u8]) -> u8 {
     bytes.iter().copied().fold(0_u8, u8::wrapping_add)
 }
 
-#[cfg(windows)]
-pub fn wired_present(api: &HidApi) -> bool {
-    api.device_list().any(is_wired)
-}
-
-// The 2.4 GHz receiver uses 20-byte output reports with report ID 0x13.
-// After a one-time switch to custom mode it accepts live per-key RGB frames.
-#[cfg(any(windows, test))]
-const WIRELESS_CONFIG_FRAGMENTS: usize = 10;
-#[cfg(any(windows, test))]
-const PER_KEY_EFFECT: u8 = 21;
-
-#[cfg(any(windows, test))]
-const WIRELESS_CONFIG_TEMPLATE: [[u8; 15]; WIRELESS_CONFIG_FRAGMENTS] = [
-    [
-        0x0E, 0x00, 0x03, 0x03, 0x01, 0x00, 0x00, 0x04, 0x04, 0x07, 0x00, 0x00, 0x20, 0x03, 0x00,
-    ],
-    [
-        0x0E, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x01, 0x00, 0xFF, 0x0A, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x0E, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-    [
-        0x0E, 0xFF, 0xFF, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47,
-    ],
-    [
-        0x0E, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47,
-    ],
-    [
-        0x0E, 0x04, 0x47, 0x04, 0x47, 0x04, 0x47, 0x04, 0x37, 0x04, 0x37, 0x04, 0x37, 0x04, 0x37,
-    ],
-    [
-        0x0E, 0x07, 0x47, 0x07, 0x47, 0x07, 0x44, 0x07, 0x44, 0x07, 0x44, 0x07, 0x44, 0x07, 0x44,
-    ],
-    [
-        0x0E, 0x07, 0x44, 0x07, 0x44, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
-    ],
-    [
-        0x02, 0x5A, 0xA5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ],
-];
-
-#[cfg(any(windows, test))]
-fn wireless_frame(
-    command: u8,
-    sub_command: u8,
-    sequence: u8,
-    payload: &[u8],
-) -> [u8; WIRELESS_REPORT_LEN] {
-    let mut frame = [0; WIRELESS_REPORT_LEN];
-    frame[..4].copy_from_slice(&[0x13, command, sub_command, sequence]);
-    let length = payload.len().min(15);
-    frame[4..4 + length].copy_from_slice(&payload[..length]);
-    frame[WIRELESS_REPORT_LEN - 1] = checksum(&frame[..WIRELESS_REPORT_LEN - 1]);
-    frame
-}
-
-#[cfg(any(windows, test))]
-fn wireless_config_frames(
-    read: [Option<[u8; WIRELESS_REPORT_LEN]>; WIRELESS_CONFIG_FRAGMENTS],
-) -> [[u8; WIRELESS_REPORT_LEN]; WIRELESS_CONFIG_FRAGMENTS] {
-    // If any fragment is missing, use the known good factory page instead of
-    // writing a mixed config.
-    let complete = read.iter().all(Option::is_some);
-    std::array::from_fn(|sequence| {
-        let mut frame = if complete {
-            read[sequence].expect("complete config")
-        } else {
-            wireless_frame(
-                0x04,
-                0x0A,
-                sequence as u8,
-                &WIRELESS_CONFIG_TEMPLATE[sequence],
-            )
-        };
-        frame[1] = 0x04;
-        frame[2] = 0x0A;
-        frame[3] = sequence as u8;
-        if sequence == 0 {
-            frame[8] = 0x01;
-            frame[14] = 0x00;
-            frame[15] = PER_KEY_EFFECT;
-            frame[17] = 0x01;
-        }
-        frame[WIRELESS_REPORT_LEN - 1] = checksum(&frame[..WIRELESS_REPORT_LEN - 1]);
-        frame
-    })
-}
-
-#[cfg(any(windows, test))]
-fn wireless_per_key_frames(colors: &Frame) -> [[u8; WIRELESS_REPORT_LEN]; 28] {
-    std::array::from_fn(|index| {
-        if index == 27 {
-            return wireless_frame(0x02, 0x1C, 27, &[0x06, 0x00, 0x00, 0x5A, 0xA5]);
-        }
-        let plane = index / 9;
-        let block = index % 9;
-        let mut payload = [0; 15];
-        payload[0] = 0x0E;
-        for (offset, color) in colors[block * 14..(block + 1) * 14].iter().enumerate() {
-            payload[1 + offset] = match plane {
-                0 => color.0,
-                1 => color.1,
-                _ => color.2,
-            };
-        }
-        wireless_frame(0x02, 0x1C, index as u8, &payload)
-    })
-}
-
-#[cfg(windows)]
-pub struct WirelessSender {
-    armed: bool,
-}
-
-#[cfg(windows)]
-impl WirelessSender {
-    pub fn new() -> Self {
-        Self { armed: false }
-    }
-
-    pub fn reset(&mut self) {
-        self.armed = false;
-    }
-
-    pub fn send(&mut self, device: &HidDevice, colors: &Frame) -> HidResult<()> {
-        if !self.armed {
-            arm_per_key(device)?;
-            self.armed = true;
-        }
-        for frame in wireless_per_key_frames(colors) {
-            device.write(&frame)?;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn arm_per_key(device: &HidDevice) -> HidResult<()> {
-    drain_wireless(device);
-    device.write(&wireless_frame(0x44, 0x01, 0, &[]))?;
-
-    let mut fragments = [None; WIRELESS_CONFIG_FRAGMENTS];
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    while fragments.iter().any(Option::is_none) && Instant::now() < deadline {
-        let mut response = [0; WIRELESS_REPORT_LEN];
-        let Ok(size) = device.read_timeout(&mut response, 40) else {
-            break;
-        };
-        if size != WIRELESS_REPORT_LEN
-            || response[0] != 0x13
-            || response[1] != 0x44
-            || response[2] != 0x0A
-            || response[WIRELESS_REPORT_LEN - 1] != checksum(&response[..WIRELESS_REPORT_LEN - 1])
-        {
-            continue;
-        }
-        let sequence = response[3] as usize;
-        if sequence < WIRELESS_CONFIG_FRAGMENTS {
-            fragments[sequence] = Some(response);
-        }
-    }
-
-    for frame in wireless_config_frames(fragments) {
-        device.write(&frame)?;
-        await_wireless_echo(device, 0x04);
-    }
-    device.write(&wireless_frame(0x0A, 0x01, 0, &[0x04, 0x07]))?;
-    await_wireless_echo(device, 0x0A);
-    Ok(())
-}
-
-#[cfg(windows)]
-fn drain_wireless(device: &HidDevice) {
-    let mut response = [0; WIRELESS_REPORT_LEN];
-    while device
-        .read_timeout(&mut response, 1)
-        .is_ok_and(|size| size > 0)
-    {}
-}
-
-#[cfg(windows)]
-fn await_wireless_echo(device: &HidDevice, command: u8) {
-    let mut response = [0; WIRELESS_REPORT_LEN];
-    let deadline = Instant::now() + Duration::from_millis(150);
-    while Instant::now() < deadline {
-        match device.read_timeout(&mut response, 20) {
-            Ok(0) => continue,
-            Ok(_) if response[0] == 0x13 && response[1] == command => return,
-            Ok(_) => continue,
-            Err(_) => return,
-        }
-    }
-}
-
 #[cfg(any(windows, test))]
 fn direct_report(frame: &Frame) -> [u8; WIRED_REPORT_LEN] {
     // SinoWealth direct streaming frames use interleaved RGB.
@@ -346,6 +157,161 @@ fn direct_report(frame: &Frame) -> [u8; WIRED_REPORT_LEN] {
 #[cfg(windows)]
 pub fn display(device: &HidDevice, frame: &Frame) -> HidResult<()> {
     device.send_feature_report(&direct_report(frame))
+}
+
+#[cfg(any(windows, test))]
+fn wireless_probe_frame(colors: [(u8, Rgb); 2]) -> [u8; WIRELESS_REPORT_LEN] {
+    let mut report = [0; WIRELESS_REPORT_LEN];
+    report[..5].copy_from_slice(&[0x13, 0x88, 1, 0, 0x1A]);
+    for (payload, (slot, Rgb(red, green, blue))) in
+        report[5..15].as_chunks_mut::<5>().0.iter_mut().zip(colors)
+    {
+        *payload = [red, green, blue, 1, slot];
+    }
+    report[19] = checksum(&report[..19]);
+    report
+}
+
+#[cfg(windows)]
+pub fn start_wireless_stream(device: &HidDevice) -> HidResult<()> {
+    let mut idle = [0; WIRELESS_REPORT_LEN];
+    idle[..5].copy_from_slice(&[0x13, 0x88, 1, 0, 0x23]);
+    idle[19] = checksum(&idle[..19]);
+    for _ in 0..4 {
+        device.write(&idle)?;
+        thread::sleep(Duration::from_millis(12));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn wireless_live_reports(frame: &Frame) -> Vec<[u8; WIRELESS_REPORT_LEN]> {
+    use std::collections::BTreeMap;
+
+    const FRAGMENT_BYTES: usize = 14;
+    // RGB plus slot count takes four header bytes per group.
+    const MAX_COLORS: usize = (FRAGMENT_BYTES * WIRELESS_MAX_FRAGMENTS - LED_COUNT) / 4;
+
+    let mut groups = BTreeMap::<[u8; 3], Vec<u8>>::new();
+    for (slot, &Rgb(r, g, b)) in frame.iter().enumerate() {
+        if (r, g, b) != (0, 0, 0) {
+            groups.entry([r, g, b]).or_default().push(slot as u8);
+        }
+    }
+
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    if groups.len() > MAX_COLORS {
+        groups.sort_by_key(|(rgb, slots)| (std::cmp::Reverse(slots.len()), *rgb));
+        let extra = groups.split_off(MAX_COLORS);
+        for (color, slots) in extra {
+            let nearest = groups
+                .iter_mut()
+                .min_by_key(|(candidate, _)| {
+                    color
+                        .into_iter()
+                        .zip(*candidate)
+                        .map(|(a, b)| i32::from(a.abs_diff(b)).pow(2))
+                        .sum::<i32>()
+                })
+                .expect("at least one retained color");
+            nearest.1.extend(slots);
+        }
+    }
+
+    let payload: Vec<u8> = groups
+        .into_iter()
+        .flat_map(|(rgb, slots)| rgb.into_iter().chain([slots.len() as u8]).chain(slots))
+        .collect();
+
+    if payload.is_empty() {
+        let mut idle = [0; WIRELESS_REPORT_LEN];
+        idle[..5].copy_from_slice(&[0x13, 0x88, 1, 0, 0x23]);
+        idle[19] = checksum(&idle[..19]);
+        return vec![idle];
+    }
+
+    // The OEM stream splits the byte stream every 14 bytes, including inside groups.
+    let count = payload.len().div_ceil(FRAGMENT_BYTES) as u8;
+    payload
+        .chunks(FRAGMENT_BYTES)
+        .enumerate()
+        .map(|(index, bytes)| {
+            let mut report = [0; WIRELESS_REPORT_LEN];
+            report[..5].copy_from_slice(&[
+                0x13,
+                0x88,
+                count,
+                index as u8,
+                0x10 | bytes.len() as u8,
+            ]);
+            report[5..5 + bytes.len()].copy_from_slice(bytes);
+            report[19] = checksum(&report[..19]);
+            report
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn wireless_frame_time(frame: &Frame) -> Duration {
+    WIRELESS_FRAGMENT_GAP * (wireless_live_reports(frame).len() - 1) as u32
+}
+
+#[cfg(windows)]
+pub fn display_wireless(device: &HidDevice, frame: &Frame) -> HidResult<()> {
+    for (index, report) in wireless_live_reports(frame).iter().enumerate() {
+        if index != 0 {
+            // The OEM wireless sender waits 10 ms between reports in a frame.
+            thread::sleep(WIRELESS_FRAGMENT_GAP);
+        }
+        device.write(report)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn wireless_probe() -> Result<(), Box<dyn std::error::Error>> {
+    let api = HidApi::new()?;
+    let receiver = api
+        .device_list()
+        .filter(|device| is_receiver(device))
+        .find_map(|device| {
+            let handle = device.open_device(&api).ok()?;
+            wireless_identity(&handle).then_some(handle)
+        })
+        .ok_or("No active F99 Pro on its 2.4 GHz receiver")?;
+
+    let send = |report: &[u8; WIRELESS_REPORT_LEN]| -> Result<(), std::io::Error> {
+        let written = receiver.write(report).map_err(std::io::Error::other)?;
+        if written != report.len() {
+            return Err(std::io::Error::other(format!(
+                "HID write returned {written} of {} bytes",
+                report.len()
+            )));
+        }
+        Ok(())
+    };
+
+    start_wireless_stream(&receiver)?;
+
+    let red = Rgb(255, 0, 0);
+    let blue = Rgb(0, 0, 255);
+    let f = crate::lighting::F as u8;
+    let j = 45;
+    let frames = [
+        wireless_probe_frame([(f, red), (j, blue)]),
+        wireless_probe_frame([(f, blue), (j, red)]),
+    ];
+
+    println!("Testing F and J over 2.4 GHz for 12 seconds. The colors swap every two seconds.");
+    let start = Instant::now();
+    let mut count = 0;
+    while start.elapsed() < Duration::from_secs(12) {
+        send(&frames[(start.elapsed().as_secs() / 2 % 2) as usize])?;
+        count += 1;
+        thread::sleep(Duration::from_millis(100));
+    }
+    println!("Windows accepted {count} live reports. Check F and J for the visible result.");
+    Ok(())
 }
 
 pub fn detect() -> HidResult<()> {
@@ -384,40 +350,89 @@ mod tests {
     }
 
     #[test]
-    fn wireless_per_key_frames_use_planes_and_checksums() {
-        let mut colors = [Rgb::BLACK; LED_COUNT];
-        colors[0] = Rgb(1, 2, 3);
-        colors[125] = Rgb(4, 5, 6);
-        let frames = wireless_per_key_frames(&colors);
-        assert_eq!(frames.len(), 28);
-        assert_eq!(frames[0][..6], [0x13, 0x02, 0x1C, 0, 0x0E, 1]);
-        assert_eq!(frames[8][18], 4);
-        assert_eq!(frames[9][5], 2);
-        assert_eq!(frames[26][18], 6);
+    fn wireless_probe_uses_two_independent_colors_and_a_valid_checksum() {
+        let report = wireless_probe_frame([(27, Rgb(255, 0, 0)), (45, Rgb(0, 0, 255))]);
         assert_eq!(
-            frames[27][..9],
-            [0x13, 0x02, 0x1C, 27, 0x06, 0, 0, 0x5A, 0xA5]
+            report[..15],
+            [0x13, 0x88, 1, 0, 0x1A, 255, 0, 0, 1, 27, 0, 0, 255, 1, 45]
         );
-        for frame in &frames {
-            assert_eq!(frame[19], checksum(&frame[..19]));
-        }
+        assert_eq!(report[19], checksum(&report[..19]));
     }
 
     #[test]
-    fn wireless_config_uses_effect_21_and_custom_colors() {
-        let frames = wireless_config_frames([None; WIRELESS_CONFIG_FRAGMENTS]);
-        assert_eq!(frames.len(), 10);
-        assert_eq!(frames[0][1], 0x04);
-        assert_eq!(frames[0][2], 0x0A);
-        assert_eq!(frames[0][8], 0x01);
-        assert_eq!(frames[0][14], 0x00);
-        assert_eq!(frames[0][15], 21);
-        assert_eq!(frames[0][17], 0x01);
-        assert_eq!(frames[3][4], 0x0E);
-        assert_eq!(frames[3][5], 0x00);
-        for (sequence, frame) in frames.iter().enumerate() {
-            assert_eq!(frame[3] as usize, sequence);
-            assert_eq!(frame[19], checksum(&frame[..19]));
+    fn wireless_stream_encodes_every_slot_within_the_fragment_limit() {
+        let frame = std::array::from_fn(|index| Rgb(index as u8 * 2 + 1, 0, index as u8));
+        let reports = wireless_live_reports(&frame);
+        assert!(!reports.is_empty() && reports.len() <= 14);
+        let decoded = decode_wireless_colors(&reports);
+        assert!(decoded.iter().all(|&color| color != Rgb::BLACK));
+    }
+
+    #[test]
+    fn wireless_stream_preserves_every_lobby_flash_color() {
+        use crate::lighting::Palette;
+        use crate::lobby::{LobbyLighting, Timer};
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let lobby = LobbyLighting::Select {
+            timer: Timer::new(now, Duration::from_secs(5), Duration::from_secs(30)),
+            champion: Some(24),
+            finalizing: false,
+        };
+        let palette = Some((24, Palette::hex(0x711DFF, 0xB530F5)));
+        for at in [now, now + Duration::from_millis(350)] {
+            let pulse = lobby.render(at, palette);
+            let reports = wireless_live_reports(&pulse);
+            assert!(reports.len() <= 14);
+            assert_eq!(decode_wireless_colors(&reports), pulse);
         }
+
+        let dark = lobby.render(now + Duration::from_millis(800), palette);
+        assert_eq!(
+            wireless_live_reports(&dark)[0][..5],
+            [0x13, 0x88, 1, 0, 0x23]
+        );
+    }
+
+    fn decode_wireless_colors(reports: &[[u8; WIRELESS_REPORT_LEN]]) -> Frame {
+        let mut payload = Vec::new();
+        for (index, report) in reports.iter().enumerate() {
+            assert_eq!(report[..4], [0x13, 0x88, reports.len() as u8, index as u8]);
+            assert_eq!(report[19], checksum(&report[..19]));
+            payload.extend_from_slice(&report[5..5 + (report[4] & 0x0F) as usize]);
+        }
+        let mut frame = [Rgb::BLACK; LED_COUNT];
+        let mut rest = payload.as_slice();
+        while !rest.is_empty() {
+            let count = rest[3] as usize;
+            let color = Rgb(rest[0], rest[1], rest[2]);
+            for &slot in &rest[4..4 + count] {
+                assert_eq!(frame[usize::from(slot)], Rgb::BLACK);
+                frame[usize::from(slot)] = color;
+            }
+            rest = &rest[4 + count..];
+        }
+        frame
+    }
+
+    #[test]
+    fn wireless_stream_matches_oem_fragment_lengths_and_colors() {
+        let captured = [
+            [
+                0x13, 0x88, 2, 0, 0x1e, 0x19, 0x19, 0, 6, 0x37, 0x3d, 0x32, 0x3e, 0x33, 0x39, 0,
+                0xff, 0, 1, 0x43,
+            ],
+            [
+                0x13, 0x88, 2, 1, 0x11, 0x38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe7,
+            ],
+        ];
+        let frame = decode_wireless_colors(&captured);
+        let reports = wireless_live_reports(&frame);
+        assert_eq!(reports.len(), captured.len());
+        for (report, original) in reports.iter().zip(captured) {
+            assert_eq!(&report[..5], &original[..5]);
+        }
+        assert_eq!(decode_wireless_colors(&reports), frame);
     }
 }

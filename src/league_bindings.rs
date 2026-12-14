@@ -42,7 +42,7 @@ impl BindingReader {
     }
 }
 
-fn locate_config() -> Option<PathBuf> {
+pub(crate) fn locate_config() -> Option<PathBuf> {
     let product_data = PathBuf::from(std::env::var_os("PROGRAMDATA")?).join("Riot Games");
     let registration = fs::read(product_data.join("RiotClientInstalls.json"))
         .ok()

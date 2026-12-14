@@ -20,20 +20,24 @@ pub struct League {
     retry_art_at: Instant,
 }
 
+pub(crate) fn local_agent() -> Result<ureq::Agent, ureq::Error> {
+    let cert = Certificate::from_pem(include_bytes!("riotgames.pem"))?;
+    Ok(ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_millis(550)))
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::new_with_certs(&[cert]))
+                .build(),
+        )
+        .build()
+        .into())
+}
+
 impl League {
     pub fn new() -> Result<Self, ureq::Error> {
-        let cert = Certificate::from_pem(include_bytes!("riotgames.pem"))?;
-        let local = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_millis(550)))
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::new_with_certs(&[cert]))
-                    .build(),
-            )
-            .build()
-            .into();
+        let local = local_agent()?;
         let art = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(3)))
             .build()
@@ -101,25 +105,32 @@ impl League {
         let Some(champion) = player.champion_id() else {
             return Palette::AUDIO;
         };
-        if champion == "Jax" {
-            return Palette::hex(0x711DFF, 0xB530F5);
+        self.try_palette_for(champion, player.skin_id)
+            .unwrap_or(Palette::AUDIO)
+    }
+
+    pub(crate) fn try_palette_for(&mut self, champion: &str, skin_id: u32) -> Option<Palette> {
+        if champion.is_empty() || !champion.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
         }
-        let key = (champion.to_owned(), player.skin_id);
+        if champion == "Jax" {
+            return Some(Palette::hex(0x711DFF, 0xB530F5));
+        }
+        let key = (champion.to_owned(), skin_id);
         if let Some(&palette) = self.recent.get(&key) {
-            return palette;
+            return Some(palette);
         }
         if Instant::now() < self.retry_art_at {
-            return Palette::AUDIO;
+            return None;
         }
 
-        let palette = load_art_palette(&self.art, champion, player.skin_id);
+        let palette = load_art_palette(&self.art, champion, skin_id);
         if let Some(palette) = palette {
             self.recent.insert(key, palette);
-            palette
         } else {
             self.retry_art_at = Instant::now() + RETRY_ART_AFTER;
-            Palette::AUDIO
         }
+        palette
     }
 }
 
