@@ -1,4 +1,5 @@
 mod icon;
+mod keyboard_view;
 mod settings;
 mod views;
 
@@ -29,7 +30,7 @@ use windows_sys::Win32::{
 
 use crate::live::Engine;
 use crate::windows_instance::{NamedHandle, SHOW_EVENT, WINDOW_MUTEX, wide};
-use settings::AudioColors;
+use settings::{Appearance, AudioColors, Preferences};
 
 const NAME: &str = "AULA Hub";
 
@@ -77,7 +78,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1010.0, 654.0])
+        .with_inner_size([1080.0, 690.0])
         .with_min_inner_size([744.0, 530.0])
         .with_icon(egui::IconData {
             rgba,
@@ -151,6 +152,7 @@ struct Hub {
     connected_once: bool,
     start_enabled: bool,
     saved: AudioColors,
+    appearance: Appearance,
     draft: AudioColors,
     notice: Option<(String, bool)>,
     visible: bool,
@@ -160,9 +162,9 @@ struct Hub {
 impl Hub {
     fn new(rgba: Vec<u8>) -> Result<Self, Box<dyn std::error::Error>> {
         let mut notice = None;
-        let saved = AudioColors::load().unwrap_or_else(|error| {
-            notice = Some((format!("Could not read saved audio colors. {error}"), true));
-            AudioColors::default()
+        let saved = Preferences::load().unwrap_or_else(|error| {
+            notice = Some((format!("Could not read saved preferences. {error}"), true));
+            Preferences::default()
         });
         let start_enabled = settings::startup_enabled().unwrap_or_else(|error| {
             notice = Some((
@@ -177,7 +179,7 @@ impl Hub {
             context: Arc::new(Mutex::new(None)),
         };
         let tray = make_tray(rgba, &events)?;
-        let engine = Engine::start(saved.palette())?;
+        let engine = Engine::start(saved.colors.desktop_palette())?;
 
         Ok(Self {
             engine,
@@ -189,8 +191,9 @@ impl Hub {
             page: Page::Device,
             connected_once: false,
             start_enabled,
-            saved,
-            draft: saved,
+            saved: saved.colors,
+            appearance: saved.appearance,
+            draft: saved.colors,
             notice,
             visible: true,
             quitting: false,
@@ -198,7 +201,7 @@ impl Hub {
     }
 
     fn attach_window(&mut self, context: &egui::Context) -> io::Result<()> {
-        views::style(context);
+        views::style(context, self.appearance);
         *self.events.context.lock().unwrap() = Some(context.clone());
         let stop = Arc::clone(&self.stop_watcher);
         let events = self.events.clone();
@@ -222,19 +225,43 @@ impl Hub {
 
     fn hide(&mut self, ctx: &egui::Context) {
         self.visible = false;
+        self.engine.stop_audio_preview();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
     fn save_audio_colors(&mut self) {
-        match self.draft.save() {
+        match (Preferences {
+            colors: self.draft,
+            appearance: self.appearance,
+        })
+        .save()
+        {
             Ok(()) => {
                 self.saved = self.draft;
-                self.engine.set_audio_palette(self.saved.palette());
+                self.engine.set_audio_palette(self.saved.desktop_palette());
                 self.notice = Some(("Desktop audio colors saved".into(), false));
             }
             Err(error) => {
                 self.notice = Some((format!("Could not save audio colors. {error}"), true))
             }
+        }
+    }
+
+    fn set_appearance(&mut self, ctx: &egui::Context, appearance: Appearance) {
+        if appearance == self.appearance {
+            return;
+        }
+        match (Preferences {
+            colors: self.saved,
+            appearance,
+        })
+        .save()
+        {
+            Ok(()) => {
+                self.appearance = appearance;
+                ctx.request_repaint();
+            }
+            Err(error) => self.notice = Some((format!("Could not save theme. {error}"), true)),
         }
     }
 
@@ -281,6 +308,7 @@ impl eframe::App for Hub {
             self.hide(ctx);
         }
         if self.visible {
+            views::style(ctx, self.appearance);
             ctx.request_repaint_after(Duration::from_millis(90));
         }
     }

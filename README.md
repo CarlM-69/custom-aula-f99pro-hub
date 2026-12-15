@@ -6,7 +6,7 @@ A Windows RGB controller for the AULA F99 Pro. It discovers the keyboard over US
 
 Open **AulaHub.exe**. The app starts on **Device** and detects the keyboard over USB or the 2.4 GHz receiver. Once it connects, **Desktop audio** lets you set and preview the bottom and top colors of the numpad bars. **Apply colors** saves the desktop palette. League and VALORANT use their game palettes.
 
-In **Settings**, enable **Run when I sign in to Windows** to launch in the system tray. Closing the window keeps lighting running. Click the tray icon to reopen the window, or choose **Quit AULA Hub** from its menu to exit.
+Use the sun or moon button in the header to switch themes. In **Settings**, enable **Run when I sign in to Windows** to launch in the system tray. Closing the window keeps lighting running. Click the tray icon to reopen the window, or choose **Quit AULA Hub** from its menu to exit.
 
 Build the windowed executable on Windows with stable Rust and Visual Studio Build Tools with Desktop development with C++.
 

@@ -1,3 +1,4 @@
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -23,6 +24,83 @@ use crate::windows_instance::{LIGHTING_MUTEX, NamedHandle};
 const WIRELESS_BEAT_ADVANCE: Duration = Duration::from_millis(300);
 
 const SEARCHING: &str = "Looking for the AULA F99 Pro";
+
+pub(crate) const MIN_CYCLE_SPEED: u16 = 25;
+pub(crate) const DEFAULT_CYCLE_SPEED: u16 = 100;
+pub(crate) const MAX_CYCLE_SPEED: u16 = 300;
+
+#[derive(Clone, Copy)]
+pub(crate) enum DesktopPalette {
+    Fixed(Palette),
+    Random(u16),
+}
+
+#[derive(Clone, Copy)]
+struct ColorCycleClock {
+    updated: Instant,
+    position: f64,
+    speed: u16,
+}
+
+impl ColorCycleClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            updated: now,
+            position: 0.0,
+            speed: DEFAULT_CYCLE_SPEED,
+        }
+    }
+
+    fn position_at(&self, now: Instant) -> f64 {
+        const BASE_FADE_SECONDS: f64 = 4.0;
+        self.position
+            + now.duration_since(self.updated).as_secs_f64() * f64::from(self.speed)
+                / (f64::from(DEFAULT_CYCLE_SPEED) * BASE_FADE_SECONDS)
+    }
+
+    fn set_speed(&mut self, now: Instant, speed: u16) {
+        let speed = speed.clamp(MIN_CYCLE_SPEED, MAX_CYCLE_SPEED);
+        if self.speed != speed {
+            self.position = self.position_at(now);
+            self.updated = now;
+            self.speed = speed;
+        }
+    }
+}
+
+struct AudioColorCycle {
+    random: RandomState,
+}
+
+impl AudioColorCycle {
+    fn palette(&self, position: f64) -> Palette {
+        const WHEEL: [Rgb; 6] = [
+            Rgb::hex(0xFF285C),
+            Rgb::hex(0xFFAB19),
+            Rgb::hex(0x75F421),
+            Rgb::hex(0x17DCE3),
+            Rgb::hex(0x456EFF),
+            Rgb::hex(0xCE4DFF),
+        ];
+
+        let step = position as u64;
+        let fraction = position.fract() as f32;
+        let fade = fraction * fraction * (3.0 - 2.0 * fraction);
+        let hue_at = |step| {
+            let jitter = (self.random.hash_one(step) & 0xFFFF) as f32 / 65536.0;
+            // Advance around the wheel with a random offset at each stop.
+            ((step % 24) as f32 * 1.75 + jitter).rem_euclid(6.0)
+        };
+        let from = hue_at(step);
+        let hue = from + (hue_at(step + 1) - from).rem_euclid(6.0) * fade;
+        let color_at = |hue: f32| {
+            let hue = hue.rem_euclid(6.0);
+            let index = hue as usize;
+            WHEEL[index].mix(WHEEL[(index + 1) % WHEEL.len()], hue.fract())
+        };
+        Palette(color_at(hue).dim(0.83), color_at(hue + 1.0))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct DeviceStatus {
@@ -54,15 +132,58 @@ pub(crate) struct LiveStatus {
 
 struct SharedEngine {
     stop: AtomicBool,
-    desktop_palette: Mutex<Palette>,
+    desktop_colors: Mutex<DesktopColors>,
+    audio_colors: AudioColorCycle,
     status: Mutex<LiveStatus>,
 }
 
+struct DesktopColors {
+    palette: DesktopPalette,
+    preview_speed: Option<u16>,
+    clock: ColorCycleClock,
+}
+
+impl DesktopColors {
+    fn new(palette: DesktopPalette, now: Instant) -> Self {
+        let mut colors = Self {
+            palette,
+            preview_speed: None,
+            clock: ColorCycleClock::new(now),
+        };
+        colors.update_speed(now);
+        colors
+    }
+
+    fn set_palette(&mut self, palette: DesktopPalette, now: Instant) {
+        self.palette = palette;
+        self.set_preview_speed(None, now);
+    }
+
+    fn set_preview_speed(&mut self, speed: Option<u16>, now: Instant) {
+        self.preview_speed = speed;
+        self.update_speed(now);
+    }
+
+    fn effective_palette(&self) -> DesktopPalette {
+        self.preview_speed
+            .map_or(self.palette, DesktopPalette::Random)
+    }
+
+    fn update_speed(&mut self, now: Instant) {
+        if let DesktopPalette::Random(speed) = self.effective_palette() {
+            self.clock.set_speed(now, speed);
+        }
+    }
+}
+
 impl SharedEngine {
-    fn new(palette: Palette) -> Self {
+    fn new(palette: DesktopPalette) -> Self {
         Self {
             stop: AtomicBool::new(false),
-            desktop_palette: Mutex::new(palette),
+            desktop_colors: Mutex::new(DesktopColors::new(palette, Instant::now())),
+            audio_colors: AudioColorCycle {
+                random: RandomState::new(),
+            },
             status: Mutex::new(LiveStatus {
                 device: DeviceStatus::searching(),
                 audio: "Starting desktop audio".into(),
@@ -80,7 +201,7 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    pub fn start(palette: Palette) -> std::io::Result<Self> {
+    pub fn start(palette: DesktopPalette) -> std::io::Result<Self> {
         let shared = Arc::new(SharedEngine::new(palette));
         let state = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -100,8 +221,29 @@ impl Engine {
         self.shared.status.lock().unwrap().clone()
     }
 
-    pub fn set_audio_palette(&self, palette: Palette) {
-        *self.shared.desktop_palette.lock().unwrap() = palette;
+    pub fn set_audio_palette(&self, palette: DesktopPalette) {
+        self.shared
+            .desktop_colors
+            .lock()
+            .unwrap()
+            .set_palette(palette, Instant::now());
+    }
+
+    pub fn preview_audio_cycle(&self, speed: u16) -> Palette {
+        let mut colors = self.shared.desktop_colors.lock().unwrap();
+        let now = Instant::now();
+        colors.set_preview_speed(Some(speed), now);
+        self.shared
+            .audio_colors
+            .palette(colors.clock.position_at(now))
+    }
+
+    pub fn stop_audio_preview(&self) {
+        self.shared
+            .desktop_colors
+            .lock()
+            .unwrap()
+            .set_preview_speed(None, Instant::now());
     }
 }
 
@@ -115,7 +257,7 @@ impl Drop for Engine {
 }
 
 pub fn run(options: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let shared = Arc::new(SharedEngine::new(Palette::AUDIO));
+    let shared = Arc::new(SharedEngine::new(DesktopPalette::Fixed(Palette::AUDIO)));
     let interrupt = Arc::clone(&shared);
     ctrlc::set_handler(move || interrupt.stop.store(true, Ordering::Relaxed))?;
     run_engine(options, &shared, true)
@@ -144,6 +286,7 @@ fn run_engine(
     let frame = Mutex::new(OutputFrame {
         colors: [Rgb::BLACK; LED_COUNT],
         lobby: None,
+        desktop_audio: true,
     });
 
     thread::scope(|workers| {
@@ -186,7 +329,15 @@ fn run_engine(
 
                 let game = game.lock().unwrap().clone();
                 let status = device.lock().unwrap().clone();
-                let desktop = *shared.desktop_palette.lock().unwrap();
+                let desktop = {
+                    let colors = shared.desktop_colors.lock().unwrap();
+                    match colors.effective_palette() {
+                        DesktopPalette::Fixed(palette) => palette,
+                        DesktopPalette::Random(_) => shared
+                            .audio_colors
+                            .palette(colors.clock.position_at(Instant::now())),
+                    }
+                };
                 let mut composed =
                     lighting::compose_with_audio_palette(levels, game.as_ref(), desktop);
                 let league_keys = game
@@ -220,6 +371,7 @@ fn run_engine(
                 *frame.lock().unwrap() = OutputFrame {
                     colors: composed,
                     lobby,
+                    desktop_audio: lobby.is_none() && game.is_none(),
                 };
 
                 if let Some(preview) = &mut preview {
@@ -267,6 +419,7 @@ fn run_engine(
 struct OutputFrame {
     colors: Frame,
     lobby: Option<(LobbyLighting, Option<(u32, Palette)>)>,
+    desktop_audio: bool,
 }
 
 impl OutputFrame {
@@ -306,6 +459,7 @@ fn drive_keyboard(
     let mut next_scan = Instant::now();
     let mut handle = None;
     let mut wireless = false;
+    let mut wireless_audio = keyboard::WirelessAudioStream::default();
     let mut last_frame = None;
     let mut started_at = Instant::now();
     let mut sent_at = started_at;
@@ -377,7 +531,10 @@ fn drive_keyboard(
                 || elapsed >= Duration::from_millis(550)
             {
                 started_at = Instant::now();
-                let result = if wireless {
+                let result = if wireless && output.desktop_audio {
+                    wireless_audio.display(device, &frame)
+                } else if wireless {
+                    wireless_audio = keyboard::WirelessAudioStream::default();
                     keyboard::display_wireless(device, &frame)
                 } else {
                     keyboard::display(device, &frame)
@@ -394,6 +551,7 @@ fn drive_keyboard(
                         };
                         handle = None;
                         last_frame = None;
+                        wireless_audio = keyboard::WirelessAudioStream::default();
                         next_scan = Instant::now() + Duration::from_millis(350);
                     }
                 }
@@ -444,6 +602,87 @@ mod tests {
     use crate::lobby::Timer;
 
     #[test]
+    fn random_audio_palette_fades_across_color_changes() {
+        let start = Instant::now();
+        let clock = ColorCycleClock::new(start);
+        let cycle = AudioColorCycle {
+            random: RandomState::new(),
+        };
+        let palette_at = |elapsed| cycle.palette(clock.position_at(start + elapsed));
+        let initial = palette_at(Duration::ZERO);
+        let halfway = palette_at(Duration::from_secs(2));
+        let next = palette_at(Duration::from_secs(4));
+        assert_ne!(initial, halfway);
+        assert_ne!(halfway, next);
+        assert_ne!(initial, next);
+
+        let mut previous = initial;
+        for frame in 1..=200 {
+            let palette = palette_at(FRAME_INTERVAL * frame);
+            for (Rgb(r, g, b), Rgb(next_r, next_g, next_b)) in
+                [(previous.0, palette.0), (previous.1, palette.1)]
+            {
+                assert!(
+                    r.abs_diff(next_r)
+                        .max(g.abs_diff(next_g))
+                        .max(b.abs_diff(next_b))
+                        <= 12
+                );
+            }
+            previous = palette;
+        }
+    }
+
+    #[test]
+    fn changing_fade_speed_preserves_the_current_color_position() {
+        let start = Instant::now();
+        let mut clock = ColorCycleClock::new(start);
+        let change = start + Duration::from_secs(2);
+        assert_eq!(clock.position_at(change), 0.5);
+        clock.set_speed(change, 200);
+        assert_eq!(clock.position_at(change), 0.5);
+        assert_eq!(clock.position_at(change + Duration::from_secs(1)), 1.0);
+    }
+
+    #[test]
+    fn live_audio_preview_can_be_discarded_or_saved() {
+        let start = Instant::now();
+        let mut colors = DesktopColors::new(DesktopPalette::Random(100), start);
+        let preview = start + Duration::from_secs(2);
+        colors.set_preview_speed(Some(200), preview);
+        assert!(matches!(
+            colors.effective_palette(),
+            DesktopPalette::Random(200)
+        ));
+
+        let discard = preview + Duration::from_secs(1);
+        colors.set_preview_speed(None, discard);
+        assert!(matches!(
+            colors.effective_palette(),
+            DesktopPalette::Random(100)
+        ));
+        assert_eq!(colors.clock.position_at(discard), 1.0);
+        assert_eq!(
+            colors.clock.position_at(discard + Duration::from_secs(1)),
+            1.25
+        );
+
+        colors.set_palette(DesktopPalette::Fixed(Palette::AUDIO), discard);
+        colors.set_preview_speed(Some(150), discard);
+        assert!(matches!(
+            colors.effective_palette(),
+            DesktopPalette::Random(150)
+        ));
+        colors.set_palette(DesktopPalette::Random(150), discard);
+        assert!(colors.preview_speed.is_none());
+        assert!(matches!(
+            colors.effective_palette(),
+            DesktopPalette::Random(150)
+        ));
+        assert_eq!(colors.clock.position_at(discard), 1.0);
+    }
+
+    #[test]
     fn wireless_finalization_sends_the_row_reveal_ahead_of_the_beat() {
         let start = Instant::now();
         let total = Duration::from_secs(10);
@@ -459,6 +698,7 @@ mod tests {
         let output = OutputFrame {
             colors: state.render(send_at, palette),
             lobby: Some((state, palette)),
+            desktop_audio: false,
         };
 
         let (frame, timed) = output.for_wireless(send_at);
@@ -486,6 +726,7 @@ mod tests {
         let output = OutputFrame {
             colors: pick.render(send_at, palette),
             lobby: Some((pick, palette)),
+            desktop_audio: false,
         };
 
         let (frame, timed) = output.for_wireless(send_at);

@@ -11,8 +11,14 @@ const WIRED_REPORT_LEN: usize = 520;
 const WIRELESS_REPORT_LEN: usize = 20;
 #[cfg(any(windows, test))]
 const WIRELESS_MAX_FRAGMENTS: usize = 14;
+#[cfg(any(windows, test))]
+const WIRELESS_AUDIO_FRAGMENTS: usize = 3;
 #[cfg(windows)]
 const WIRELESS_FRAGMENT_GAP: Duration = Duration::from_millis(10);
+#[cfg(windows)]
+const WIRELESS_AUDIO_FRAGMENT_GAP: Duration = Duration::from_millis(15);
+#[cfg(windows)]
+const WIRELESS_AUDIO_WAKE_GAP: Duration = Duration::from_millis(25);
 #[cfg(windows)]
 pub const WIRELESS_MAX_FRAME_TIME: Duration =
     WIRELESS_FRAGMENT_GAP.saturating_mul((WIRELESS_MAX_FRAGMENTS - 1) as u32);
@@ -186,6 +192,11 @@ pub fn start_wireless_stream(device: &HidDevice) -> HidResult<()> {
 
 #[cfg(any(windows, test))]
 fn wireless_live_reports(frame: &Frame) -> Vec<[u8; WIRELESS_REPORT_LEN]> {
+    wireless_reports(frame, false)
+}
+
+#[cfg(any(windows, test))]
+fn wireless_reports(frame: &Frame, audio_only: bool) -> Vec<[u8; WIRELESS_REPORT_LEN]> {
     use std::collections::BTreeMap;
 
     const FRAGMENT_BYTES: usize = 14;
@@ -194,15 +205,29 @@ fn wireless_live_reports(frame: &Frame) -> Vec<[u8; WIRELESS_REPORT_LEN]> {
 
     let mut groups = BTreeMap::<[u8; 3], Vec<u8>>::new();
     for (slot, &Rgb(r, g, b)) in frame.iter().enumerate() {
-        if (r, g, b) != (0, 0, 0) {
+        if (r, g, b) != (0, 0, 0)
+            && (!audio_only
+                || crate::lighting::NUMPAD
+                    .iter()
+                    .flatten()
+                    .any(|&key| key == slot))
+        {
             groups.entry([r, g, b]).or_default().push(slot as u8);
         }
     }
 
     let mut groups: Vec<_> = groups.into_iter().collect();
-    if groups.len() > MAX_COLORS {
+    // Keep desktop audio bursts short even when several bars have different
+    // partially lit tips. Merge close shades while retaining every lit LED.
+    let max_colors = if audio_only {
+        let led_count: usize = groups.iter().map(|(_, slots)| slots.len()).sum();
+        (FRAGMENT_BYTES * WIRELESS_AUDIO_FRAGMENTS - led_count) / 4
+    } else {
+        MAX_COLORS
+    };
+    if groups.len() > max_colors {
         groups.sort_by_key(|(rgb, slots)| (std::cmp::Reverse(slots.len()), *rgb));
-        let extra = groups.split_off(MAX_COLORS);
+        let extra = groups.split_off(max_colors);
         for (color, slots) in extra {
             let nearest = groups
                 .iter_mut()
@@ -258,10 +283,66 @@ pub fn wireless_frame_time(frame: &Frame) -> Duration {
 
 #[cfg(windows)]
 pub fn display_wireless(device: &HidDevice, frame: &Frame) -> HidResult<()> {
-    for (index, report) in wireless_live_reports(frame).iter().enumerate() {
+    write_wireless_reports(device, &wireless_live_reports(frame), WIRELESS_FRAGMENT_GAP)
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct WirelessAudioStream {
+    previous_fragments: usize,
+}
+
+#[cfg(any(windows, test))]
+impl WirelessAudioStream {
+    fn wake_report(&self, frame: &Frame, fragments: usize) -> Option<[u8; WIRELESS_REPORT_LEN]> {
+        if self.previous_fragments > 1 || fragments <= 1 {
+            return None;
+        }
+
+        // Start with one complete report before switching to a fragmented
+        // frame, especially when the previous report was the idle command.
+        // One RGB group can hold ten keys in the fourteen-byte payload.
+        let numpad = crate::lighting::NUMPAD.iter().rev().flatten().copied();
+        let color = numpad.clone().find_map(|slot| {
+            let color = frame[slot];
+            (color != Rgb::BLACK).then_some(color)
+        })?;
+        let mut wake = [Rgb::BLACK; LED_COUNT];
+        let mut count = 0;
+        for slot in numpad {
+            if frame[slot] == color && wake[slot] == Rgb::BLACK {
+                wake[slot] = color;
+                count += 1;
+                if count == 10 {
+                    break;
+                }
+            }
+        }
+        Some(wireless_reports(&wake, true)[0])
+    }
+
+    #[cfg(windows)]
+    pub fn display(&mut self, device: &HidDevice, frame: &Frame) -> HidResult<()> {
+        let reports = wireless_reports(frame, true);
+        if let Some(wake) = self.wake_report(frame, reports.len()) {
+            device.write(&wake)?;
+            thread::sleep(WIRELESS_AUDIO_WAKE_GAP);
+        }
+        write_wireless_reports(device, &reports, WIRELESS_AUDIO_FRAGMENT_GAP)?;
+        self.previous_fragments = reports.len();
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn write_wireless_reports(
+    device: &HidDevice,
+    reports: &[[u8; WIRELESS_REPORT_LEN]],
+    fragment_gap: Duration,
+) -> HidResult<()> {
+    for (index, report) in reports.iter().enumerate() {
         if index != 0 {
-            // The OEM wireless sender waits 10 ms between reports in a frame.
-            thread::sleep(WIRELESS_FRAGMENT_GAP);
+            thread::sleep(fragment_gap);
         }
         device.write(report)?;
     }
@@ -366,6 +447,59 @@ mod tests {
         assert!(!reports.is_empty() && reports.len() <= 14);
         let decoded = decode_wireless_colors(&reports);
         assert!(decoded.iter().all(|&color| color != Rgb::BLACK));
+    }
+
+    #[test]
+    fn wireless_audio_peaks_keep_only_numpad_leds_in_short_reports() {
+        use crate::lighting::{self, NUMPAD};
+
+        for levels in [[1.0; 4], [0.99, 0.98, 0.97, 0.96]] {
+            let mut frame = lighting::compose(levels, None);
+            let expected = frame;
+            frame[lighting::Q] = Rgb(255, 0, 0);
+
+            let reports = wireless_reports(&frame, true);
+            assert!(reports.len() <= WIRELESS_AUDIO_FRAGMENTS);
+            let decoded = decode_wireless_colors(&reports);
+            for (slot, color) in decoded.into_iter().enumerate() {
+                assert_eq!(
+                    color != Rgb::BLACK,
+                    NUMPAD.iter().flatten().any(|&key| key == slot)
+                );
+            }
+            if levels == [1.0; 4] {
+                assert_eq!(decoded, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn wireless_audio_starts_a_peak_from_silence_with_a_complete_report() {
+        use crate::lighting;
+
+        let dark = [Rgb::BLACK; LED_COUNT];
+        let mut peak = lighting::compose([1.0; 4], None);
+        peak[lighting::Q] = Rgb(255, 0, 0);
+        let fragments = wireless_reports(&peak, true).len();
+        assert!(fragments > 1);
+
+        let mut stream = WirelessAudioStream {
+            previous_fragments: wireless_reports(&dark, true).len(),
+        };
+        let wake = stream.wake_report(&peak, fragments).unwrap();
+        let decoded = decode_wireless_colors(&[wake]);
+        assert_eq!(decoded[lighting::Q], Rgb::BLACK);
+        assert!(decoded.iter().any(|color| *color != Rgb::BLACK));
+        for (slot, color) in decoded.into_iter().enumerate() {
+            if color != Rgb::BLACK {
+                assert!(lighting::NUMPAD.iter().flatten().any(|&key| key == slot));
+                assert_eq!(color, peak[slot]);
+            }
+        }
+
+        assert!(stream.wake_report(&dark, 1).is_none());
+        stream.previous_fragments = fragments;
+        assert!(stream.wake_report(&peak, fragments).is_none());
     }
 
     #[test]
